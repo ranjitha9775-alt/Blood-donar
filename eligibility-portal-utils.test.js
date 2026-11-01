@@ -4,10 +4,23 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   canRequestEligibilityReview,
+  getDonorEligibilityStatus,
   getEligibilityPortalStatus,
   getRecoveryProgress,
   isMatchingEligibilityConfirmed
 } = require("./eligibility-portal-utils");
+
+test("maps cooldown, pending review, and completed review to distinct eligibility statuses", () => {
+  const base = { nextReviewDate: "2027-01-12", today: "2026-11-01", eligible: false };
+  assert.equal(getDonorEligibilityStatus(base), "locked_waiting_period");
+  assert.equal(getDonorEligibilityStatus({ ...base, today: "2027-01-12" }), "review_required");
+  assert.equal(getDonorEligibilityStatus({ ...base, today: "2027-01-12", eligible: true }), "eligible");
+  assert.equal(getDonorEligibilityStatus({
+    nextReviewDate: null,
+    today: "2027-01-12",
+    eligible: false
+  }), "review_required");
+});
 
 test("tracks recovery days and caps progress without treating it as medical clearance", () => {
   assert.deepEqual(getRecoveryProgress("2024-01-31", "2024-04-30", "2024-03-15"), {
@@ -54,6 +67,20 @@ test("a donation recorded today starts recovery immediately and does not imply e
     totalRecoveryDays: 92,
     progressPercent: 0
   });
+});
+
+test("the reported October donation stays waiting through January 11 and needs review on January 12", () => {
+  const donation = {
+    lastDonationDate: "2026-10-12",
+    nextReviewDate: "2027-01-12",
+    latestDecision: null,
+    decisionAfterDonation: false,
+    screeningCleared: true,
+    requestStatus: null
+  };
+  assert.equal(getEligibilityPortalStatus({ ...donation, today: "2026-11-01" }), "recovery_period_in_progress");
+  assert.equal(getEligibilityPortalStatus({ ...donation, today: "2027-01-11" }), "recovery_period_in_progress");
+  assert.equal(getEligibilityPortalStatus({ ...donation, today: "2027-01-12" }), "eligible_for_review");
 });
 
 test("review requests require recovery to finish and screening clearance", () => {

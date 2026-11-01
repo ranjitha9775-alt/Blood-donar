@@ -28,6 +28,7 @@ const {
 const { calculateStock, getStockStatus, isStockFreshForUtcDate } = require('./stock-utils');
 const {
   canRequestEligibilityReview,
+  getDonorEligibilityStatus,
   getDaysBetweenDates,
   getEligibilityPortalStatus,
   getRecoveryProgress,
@@ -52,11 +53,7 @@ const DONOR_AREA_SQL = `COALESCE(NULLIF(TRIM(d.place), ''), ${USER_AREA_SQL})`;
 const DONOR_NAME_SQL = "COALESCE(NULLIF(TRIM(u.full_name), ''), NULLIF(TRIM(d.full_name), ''))";
 const DONOR_PHONE_SQL = "COALESCE(NULLIF(TRIM(u.phone), ''), NULLIF(TRIM(d.phone), ''))";
 const AVAILABILITY_HOURS = 42;
-const DONATION_ELIGIBILITY_MONTHS = Number(process.env.DONATION_ELIGIBILITY_MONTHS || 3);
-if (!Number.isInteger(DONATION_ELIGIBILITY_MONTHS) ||
-    DONATION_ELIGIBILITY_MONTHS < 1 || DONATION_ELIGIBILITY_MONTHS > 24) {
-  throw new Error('DONATION_ELIGIBILITY_MONTHS must be an integer between 1 and 24.');
-}
+const DONATION_ELIGIBILITY_MONTHS = 3;
 
 async function saveInAppNotification(executor, notification) {
   const payload = createNotificationPayload(notification);
@@ -115,18 +112,35 @@ const REQUEST_STATUSES = new Set(['Pending Verification', 'Under Review', 'Cance
 const PHONE_PATTERN = /^[+0-9 ()-]{7,20}$/;
 const SESSION_COOKIE = 'lifedrop_session';
 const BLOOD_STOCK_API = 'https://eraktkosh.mohfw.gov.in/eraktkoshPortal/eraktkosh';
+const DONOR_LATEST_VERIFIED_DONATION_SQL = `(SELECT dh.donation_date
+  FROM donor_donation_history dh
+  WHERE dh.donor_user_id = d.user_id AND dh.verification_status = 'verified'
+  ORDER BY dh.donation_date DESC, dh.donation_id DESC
+  LIMIT 1)`;
+const DONOR_LATEST_PENDING_DONATION_SQL = `(SELECT report.donation_date
+  FROM donor_reported_donations report
+  WHERE report.donor_user_id = d.user_id AND report.report_status = 'pending'
+  ORDER BY report.reported_at DESC, report.report_id DESC
+  LIMIT 1)`;
+const DONOR_EFFECTIVE_LAST_DONATION_SQL = DONOR_LATEST_VERIFIED_DONATION_SQL;
+const DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL = `CASE
+  WHEN ${DONOR_EFFECTIVE_LAST_DONATION_SQL} IS NULL THEN NULL
+  ELSE DATE_ADD(${DONOR_EFFECTIVE_LAST_DONATION_SQL}, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)
+END`;
+const DONOR_REPORTED_LAST_DONATION_SQL =
+  `COALESCE(${DONOR_LATEST_PENDING_DONATION_SQL}, ${DONOR_EFFECTIVE_LAST_DONATION_SQL},
+    d.last_donation_date)`;
+const DONOR_REPORTED_NEXT_ELIGIBLE_SQL = `CASE
+  WHEN ${DONOR_REPORTED_LAST_DONATION_SQL} IS NULL THEN NULL
+  ELSE DATE_ADD(${DONOR_REPORTED_LAST_DONATION_SQL}, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)
+END`;
 const DONOR_COOLDOWN_CLEAR_SQL = `(
-  COALESCE(d.next_eligible_date,
-    DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)) IS NULL
-  OR COALESCE(d.next_eligible_date,
-    DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)) <= UTC_DATE()
+  ${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL} IS NULL
+  OR ${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL} <= UTC_DATE()
 )`;
 const DONOR_POST_COOLDOWN_CONFIRMATION_SQL = `(
-  d.last_donation_date IS NULL
-  OR d.last_confirmed_at >= COALESCE(
-    d.next_eligible_date,
-    DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)
-  )
+  ${DONOR_EFFECTIVE_LAST_DONATION_SQL} IS NULL
+  OR d.last_confirmed_at >= ${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL}
 )`;
 const DONOR_MEDICAL_RESTRICTION_SQL = `(
   EXISTS (
@@ -160,15 +174,10 @@ const DONOR_MEDICAL_RESTRICTION_SQL = `(
   )
 )`;
 const DONOR_ELIGIBILITY_SQL = `(
-  COALESCE(d.next_eligible_date,
-    DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)) IS NULL
-  OR COALESCE(d.next_eligible_date,
-    DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)) <= UTC_DATE()
-)
-AND (d.last_donation_date IS NULL OR d.last_confirmed_at >= COALESCE(
-  d.next_eligible_date,
-  DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)
-))
+  ${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL} IS NULL
+    OR ${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL} <= UTC_DATE())
+AND (${DONOR_EFFECTIVE_LAST_DONATION_SQL} IS NULL OR
+  d.last_confirmed_at >= ${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL})
 AND EXISTS (
   SELECT 1
   FROM donor_health_screenings hs
@@ -185,7 +194,7 @@ AND EXISTS (
     AND hs.submitted_at >= COALESCE(
       (SELECT MAX(dh.verified_at) FROM donor_donation_history dh
        WHERE dh.donor_user_id = d.user_id AND dh.verification_status = 'verified'),
-      d.last_donation_date,
+      ${DONOR_EFFECTIVE_LAST_DONATION_SQL},
       '1000-01-01 00:00:00'
     )
     AND EXISTS (
@@ -198,7 +207,7 @@ AND EXISTS (
         AND er.reviewed_at >= COALESCE(
           (SELECT MAX(dh.verified_at) FROM donor_donation_history dh
            WHERE dh.donor_user_id = d.user_id AND dh.verification_status = 'verified'),
-          d.last_donation_date,
+          ${DONOR_EFFECTIVE_LAST_DONATION_SQL},
           '1000-01-01 00:00:00'
         )
         AND NOT EXISTS (
@@ -210,11 +219,17 @@ AND EXISTS (
         )
     )
 )`;
+const DONOR_ADMIN_CONFIRM_ELIGIBILITY_SQL = DONOR_ELIGIBILITY_SQL
+  .replaceAll('d.last_confirmed_at >=', 'UTC_TIMESTAMP() >=');
+const DONOR_MATCHING_ELIGIBILITY_SQL = `(
+  d.eligibility_status = 'eligible'
+  AND (${DONOR_ELIGIBILITY_SQL})
+  AND NOT (${DONOR_MEDICAL_RESTRICTION_SQL})
+)`;
 const DONOR_EMERGENCY_RESPONSE_ELIGIBILITY_SQL = `(
   d.emergency_response_consent = 1
   AND d.last_confirmed_at IS NOT NULL
-  AND ${DONOR_ELIGIBILITY_SQL}
-  AND NOT (${DONOR_MEDICAL_RESTRICTION_SQL})
+  AND ${DONOR_MATCHING_ELIGIBILITY_SQL}
   AND (
     (
       d.available = 1
@@ -240,10 +255,9 @@ const DONOR_EMERGENCY_RESPONSE_ELIGIBILITY_SQL = `(
     )
   )
 )`;
-const DONOR_ADMIN_CONFIRM_ELIGIBILITY_SQL = DONOR_ELIGIBILITY_SQL
-  .replaceAll('d.last_confirmed_at >=', 'UTC_TIMESTAMP() >=');
 const DONOR_AVAILABILITY_STATUS_SQL = `CASE
   WHEN d.available = 1
+       AND d.availability_status = 'available'
        AND d.last_confirmed_at IS NOT NULL
        AND COALESCE(d.availability_mode, 'general') = 'selected_dates'
        AND EXISTS (
@@ -253,11 +267,13 @@ const DONOR_AVAILABILITY_STATUS_SQL = `CASE
            AND ad.available_date >= UTC_DATE()
        ) THEN 'available'
   WHEN d.available = 1
+       AND d.availability_status = 'available'
        AND d.last_confirmed_at IS NOT NULL
        AND COALESCE(d.availability_mode, 'general') = 'general'
       AND COALESCE(d.availability_starts_at, d.last_confirmed_at) <= UTC_TIMESTAMP()
       AND d.availability_expires_at > UTC_TIMESTAMP() THEN 'available'
   WHEN d.available = 1
+      AND d.availability_status = 'available'
       AND d.last_confirmed_at IS NOT NULL
       AND COALESCE(d.availability_mode, 'general') = 'general'
       AND d.availability_starts_at > UTC_TIMESTAMP()
@@ -291,6 +307,7 @@ const DONOR_AVAILABILITY_STATUS_SQL = `CASE
 END`;
 const DONOR_ADMIN_DISPLAY_AVAILABILITY_SQL = `CASE
   WHEN d.available = 1
+       AND d.availability_status = 'available'
        AND d.last_confirmed_at IS NOT NULL
        AND (
          (COALESCE(d.availability_mode, 'general') = 'general'
@@ -299,9 +316,9 @@ const DONOR_ADMIN_DISPLAY_AVAILABILITY_SQL = `CASE
          OR
          (COALESCE(d.availability_mode, 'general') = 'selected_dates'
            AND EXISTS (
-             SELECT 1 FROM donor_availability_dates ad
-             WHERE ad.donor_user_id = d.user_id
-               AND ad.available_date = UTC_DATE()
+               SELECT 1 FROM donor_availability_dates ad
+               WHERE ad.donor_user_id = d.user_id
+               AND ad.available_date >= UTC_DATE()
                AND ad.status = 'available'
            ))
        )
@@ -338,6 +355,36 @@ const db = mysql.createPool({
   connectionLimit: 10,
   timezone: 'Z'
 });
+
+async function refreshDonorEligibilityStatuses(executor = db, donorUserId = null) {
+  await executor.execute(
+    `UPDATE donors d
+     SET last_donation_date = COALESCE(${DONOR_LATEST_PENDING_DONATION_SQL},
+           ${DONOR_EFFECTIVE_LAST_DONATION_SQL}, d.last_donation_date),
+         next_eligible_date = ${DONOR_REPORTED_NEXT_ELIGIBLE_SQL},
+         eligible_for_review_at = ${DONOR_REPORTED_NEXT_ELIGIBLE_SQL},
+         donation_status = CASE
+           WHEN ${DONOR_REPORTED_LAST_DONATION_SQL} IS NULL THEN 'none'
+           WHEN ${DONOR_REPORTED_NEXT_ELIGIBLE_SQL} > UTC_DATE() THEN 'waiting_period'
+           ELSE 'review_due'
+         END,
+         eligibility_status = CASE
+           WHEN ${DONOR_REPORTED_NEXT_ELIGIBLE_SQL} > UTC_DATE() THEN 'locked_waiting_period'
+           WHEN (${DONOR_ADMIN_CONFIRM_ELIGIBILITY_SQL})
+             AND NOT (${DONOR_MEDICAL_RESTRICTION_SQL}) THEN 'eligible'
+           ELSE 'review_required'
+         END,
+         account_status = CASE
+           WHEN ${DONOR_REPORTED_LAST_DONATION_SQL} IS NULL THEN 'ACTIVE'
+           WHEN ${DONOR_REPORTED_NEXT_ELIGIBLE_SQL} > UTC_DATE() THEN 'LOCKED'
+           WHEN (${DONOR_ADMIN_CONFIRM_ELIGIBILITY_SQL})
+             AND NOT (${DONOR_MEDICAL_RESTRICTION_SQL}) THEN 'ACTIVE'
+           ELSE 'REVIEW REQUIRED'
+         END
+     ${donorUserId === null ? '' : 'WHERE d.user_id = ?'}`,
+    donorUserId === null ? [] : [donorUserId]
+  );
+}
 
 app.use(express.json({ limit: '16kb' }));
 
@@ -865,7 +912,12 @@ async function syncBloodStockAlerts() {
 
 async function initializeDonationCoordinationSchema(userIdType) {
   await ensureColumn('donors', 'last_donation_date', 'DATE NULL');
+  await ensureColumn('donors', 'has_donated_before', 'TINYINT(1) NULL');
   await ensureColumn('donors', 'next_eligible_date', 'DATE NULL');
+  await ensureColumn('donors', 'donation_status', "VARCHAR(24) NOT NULL DEFAULT 'none'");
+  await ensureColumn('donors', 'eligibility_status', "VARCHAR(32) NOT NULL DEFAULT 'available_for_review'");
+  await ensureColumn('donors', 'account_status', "VARCHAR(24) NOT NULL DEFAULT 'ACTIVE'");
+  await ensureColumn('donors', 'eligible_for_review_at', 'DATE NULL');
   await ensureColumn('donors', 'availability_unavailable_reason', 'VARCHAR(32) NULL AFTER availability_status');
   await ensureColumn('donors', 'availability_return_at', 'DATETIME NULL AFTER availability_unavailable_reason');
   await ensureColumn('donor_health_screenings', 'health_data_consent_at', 'DATETIME NULL AFTER review_notes');
@@ -874,7 +926,7 @@ async function initializeDonationCoordinationSchema(userIdType) {
   if (!PORTAL_SCHEMA) {
     await db.query(
       `ALTER TABLE blood_requests MODIFY COLUMN status
-       ENUM('Pending Verification', 'Under Review', 'Confirmed', 'Not Confirmed', 'Fulfilled', 'Cancelled')
+       ENUM('Pending Verification', 'Under Review', 'Confirmed', 'Not Confirmed', 'Donor Selected', 'Fulfilled', 'Cancelled')
        NOT NULL DEFAULT 'Pending Verification'`
     );
   }
@@ -919,17 +971,52 @@ async function initializeDonationCoordinationSchema(userIdType) {
       review_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
       donor_user_id ${userIdType} NOT NULL,
       decision ENUM('eligible', 'deferred') NOT NULL,
-      reviewed_by_user_id ${userIdType} NOT NULL,
+      reviewed_by_user_id ${userIdType} NULL,
+      reviewed_by_admin_id TINYINT UNSIGNED NULL,
       reviewed_at DATETIME NOT NULL,
       notes VARCHAR(500) NULL,
       PRIMARY KEY (review_id),
       KEY idx_eligibility_review_donor (donor_user_id, reviewed_at),
+      KEY idx_eligibility_review_admin (reviewed_by_admin_id),
       CONSTRAINT fk_eligibility_review_donor FOREIGN KEY (donor_user_id)
         REFERENCES users (user_id) ON DELETE RESTRICT,
       CONSTRAINT fk_eligibility_review_staff FOREIGN KEY (reviewed_by_user_id)
-        REFERENCES users (user_id) ON DELETE RESTRICT
+        REFERENCES users (user_id) ON DELETE RESTRICT,
+      CONSTRAINT fk_eligibility_review_admin FOREIGN KEY (reviewed_by_admin_id)
+        REFERENCES admin_users (admin_id) ON DELETE RESTRICT
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
   );
+  await ensureColumn(
+    'donor_eligibility_reviews',
+    'reviewed_by_admin_id',
+    'TINYINT UNSIGNED NULL AFTER reviewed_by_user_id'
+  );
+  await db.query(
+    `ALTER TABLE donor_eligibility_reviews
+     MODIFY COLUMN reviewed_by_user_id ${userIdType} NULL`
+  );
+  const [eligibilityReviewIndexes] = await db.query('SHOW INDEX FROM donor_eligibility_reviews');
+  if (!eligibilityReviewIndexes.some(index => index.Key_name === 'idx_eligibility_review_admin')) {
+    await db.query(
+      'CREATE INDEX idx_eligibility_review_admin ON donor_eligibility_reviews (reviewed_by_admin_id)'
+    );
+  }
+  const [eligibilityReviewAdminForeignKeys] = await db.execute(
+    `SELECT CONSTRAINT_NAME FROM information_schema.KEY_COLUMN_USAGE
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND TABLE_NAME = 'donor_eligibility_reviews'
+       AND COLUMN_NAME = 'reviewed_by_admin_id'
+       AND REFERENCED_TABLE_NAME = 'admin_users'
+       AND REFERENCED_COLUMN_NAME = 'admin_id'`
+  );
+  if (!eligibilityReviewAdminForeignKeys.length) {
+    await db.query(
+      `ALTER TABLE donor_eligibility_reviews
+       ADD CONSTRAINT fk_eligibility_review_admin
+       FOREIGN KEY (reviewed_by_admin_id) REFERENCES admin_users (admin_id)
+       ON DELETE RESTRICT`
+    );
+  }
   await db.query(
     `CREATE TABLE IF NOT EXISTS donor_eligibility_review_requests (
       request_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -1346,6 +1433,7 @@ async function initializePortalSchemaCompatibility() {
     await ensureColumn('donors', name, definition);
   }
   await ensureColumn('donors', 'last_donation_date', 'DATE NULL');
+  await ensureColumn('donors', 'has_donated_before', 'TINYINT(1) NULL');
   await ensureColumn('donors', 'next_eligible_date', 'DATE NULL');
   await ensureTemporaryUnavailableStatus();
   await db.execute(
@@ -1592,7 +1680,7 @@ async function initializeDatabase() {
       contact_phone VARCHAR(20) NOT NULL,
       needed_at DATETIME NOT NULL,
       verification_status ENUM('Not verified', 'Pending') NOT NULL DEFAULT 'Not verified',
-      status ENUM('Pending Verification', 'Under Review', 'Confirmed', 'Not Confirmed', 'Fulfilled', 'Cancelled') NOT NULL DEFAULT 'Pending Verification',
+      status ENUM('Pending Verification', 'Under Review', 'Confirmed', 'Not Confirmed', 'Donor Selected', 'Fulfilled', 'Cancelled') NOT NULL DEFAULT 'Pending Verification',
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
       PRIMARY KEY (request_id),
@@ -1774,6 +1862,7 @@ async function initializeDatabase() {
   if (!indexes.some(index => index.Key_name === 'uq_donors_user_id')) {
     await db.query('CREATE UNIQUE INDEX uq_donors_user_id ON donors (user_id)');
   }
+  await refreshDonorEligibilityStatuses();
   const adminUsername = typeof process.env.ADMIN_USERNAME === 'string'
     ? process.env.ADMIN_USERNAME.trim()
     : '';
@@ -1909,6 +1998,7 @@ app.post('/api/blood-requests', rateLimit(5, 15 * 60 * 1000), requireDatabase, r
   const availabilitySearchArea = typeof req.body?.availability_search_area === 'string'
     ? normalizeLocationName(req.body.availability_search_area)
     : '';
+  const allowAvailableDonorSelection = req.body?.allow_available_donor_selection === true;
   const district = typeof req.body?.district === 'string' ? req.body.district.trim() : '';
   const targetDonorToken = req.body?.target_donor_token;
   const targetDonorUserId = targetDonorToken == null || targetDonorToken === ''
@@ -1924,6 +2014,10 @@ app.post('/api/blood-requests', rateLimit(5, 15 * 60 * 1000), requireDatabase, r
   const neededAtTimestamp = Date.parse(neededAt);
   const phoneDigits = contactPhone.replace(/\D/g, '');
 
+  if (req.body?.allow_available_donor_selection !== undefined &&
+      typeof req.body.allow_available_donor_selection !== 'boolean') {
+    return res.status(400).json({ message: 'Confirm whether this request is being submitted to select an available donor.' });
+  }
   if (typeof req.body?.match_donors !== 'boolean' ||
       (req.body.match_donors && urgency !== 'Urgent') ||
       (req.body.match_donors && !hasSeparateHospitalName)) {
@@ -1977,7 +2071,7 @@ app.post('/api/blood-requests', rateLimit(5, 15 * 60 * 1000), requireDatabase, r
     const [availableDonors] = await connection.execute(
       `SELECT d.user_id
        FROM donors d
-       JOIN users available_user ON available_user.user_id = d.user_id AND available_user.role = 'donor'
+       JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'
        WHERE d.available = 1
          AND d.availability_status = 'available'
          AND d.public_contact_consent = 1
@@ -2006,10 +2100,10 @@ app.post('/api/blood-requests', rateLimit(5, 15 * 60 * 1000), requireDatabase, r
       [...compatibleBloodGroups, city, state,
         ...(availabilitySearchArea ? [availabilitySearchArea] : [])]
     );
-    if (availableDonors.length) {
+    if (availableDonors.length && !allowAvailableDonorSelection) {
       await connection.rollback();
       return res.status(409).json({
-        message: 'A matching available donor was found. Refresh Live Donor Availability; an emergency request is available only when no matching available donor is found.'
+        message: 'A matching available donor was found. Confirm the request is being submitted to select a donor for coordination.'
       });
     }
     if (targetDonorUserId) {
@@ -2022,7 +2116,7 @@ app.post('/api/blood-requests', rateLimit(5, 15 * 60 * 1000), requireDatabase, r
            AND d.last_confirmed_at IS NOT NULL
            AND d.public_contact_consent = 1
            AND d.emergency_response_consent = 1
-           AND ${DONOR_ELIGIBILITY_SQL}
+           AND ${DONOR_MATCHING_ELIGIBILITY_SQL}
            AND d.blood_group IN (${compatibleBloodGroups.map(() => '?').join(', ')})
            AND ${normalizedLocationSql(DONOR_CITY_SQL)} = LOWER(?)
            AND ${normalizedLocationSql(DONOR_STATE_SQL)} = LOWER(?)
@@ -2124,7 +2218,7 @@ app.post('/api/blood-requests', rateLimit(5, 15 * 60 * 1000), requireDatabase, r
          SELECT r.request_id, d.user_id, 'pending', UTC_TIMESTAMP(), ?
          FROM blood_requests r
          JOIN donors d ON 1 = 1
-         JOIN users matched_user ON matched_user.user_id = d.user_id AND matched_user.role = 'donor'
+         JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'
          WHERE r.request_id = ?
            AND ${DONOR_EMERGENCY_RESPONSE_ELIGIBILITY_SQL}
            AND d.blood_group IN (${getCompatibleDonorBloodGroups(bloodGroup).map(() => '?').join(', ')})
@@ -2249,15 +2343,24 @@ app.get('/api/my-blood-requests', requireDatabase, requireSession, async (req, r
   }
   try {
     const [requests] = await db.execute(
-      `SELECT CAST(request_id AS CHAR) AS request_id, blood_group, component,
-              COALESCE(units, units_needed) AS units, urgency, city, district,
-              status AS request_status, coordination_status,
-              CAST(selected_donor_user_id AS CHAR) AS selected_donor_user_id,
-              DATE_FORMAT(selected_donor_confirmed_at, '%Y-%m-%dT%H:%i:%sZ') AS selected_donor_confirmed_at,
-              DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%sZ') AS submitted_at,
-              DATE_FORMAT(needed_at, '%Y-%m-%dT%H:%i:%sZ') AS needed_at
-       FROM blood_requests WHERE user_id = ?
-       ORDER BY created_at DESC, request_id DESC LIMIT 100`,
+      `SELECT CAST(blood_requests.request_id AS CHAR) AS request_id,
+              blood_requests.blood_group, blood_requests.component,
+              COALESCE(blood_requests.units, blood_requests.units_needed) AS units,
+              blood_requests.urgency, blood_requests.city, blood_requests.state,
+              blood_requests.district,
+              blood_requests.status AS request_status, blood_requests.coordination_status,
+              CAST(blood_requests.selected_donor_user_id AS CHAR) AS selected_donor_user_id,
+              CASE WHEN selected_donor.public_identity_consent = 1
+                   THEN COALESCE(NULLIF(TRIM(selected_donor.full_name), ''), NULLIF(TRIM(selected_user.full_name), ''))
+                   ELSE NULL END AS selected_donor_name,
+              DATE_FORMAT(blood_requests.selected_donor_confirmed_at, '%Y-%m-%dT%H:%i:%sZ') AS selected_donor_confirmed_at,
+              DATE_FORMAT(blood_requests.created_at, '%Y-%m-%dT%H:%i:%sZ') AS submitted_at,
+              DATE_FORMAT(blood_requests.needed_at, '%Y-%m-%dT%H:%i:%sZ') AS needed_at
+       FROM blood_requests
+       LEFT JOIN donors selected_donor ON selected_donor.user_id = blood_requests.selected_donor_user_id
+       LEFT JOIN users selected_user ON selected_user.user_id = blood_requests.selected_donor_user_id
+       WHERE blood_requests.user_id = ?
+       ORDER BY blood_requests.created_at DESC, blood_requests.request_id DESC LIMIT 100`,
       [req.user.user_id]
     );
     const [donorResponses] = requests.length
@@ -2315,7 +2418,7 @@ app.get('/api/my-blood-requests', requireDatabase, requireSession, async (req, r
            ('request_submitted', 'request_escalated', 'coordination_status',
             'request_status_self_reported', 'admin_request_confirmed',
             'admin_request_not_confirmed',
-            'patient_confirmed_blood_received')
+            'patient_selected_donor', 'patient_confirmed_blood_received')
          ORDER BY e.created_at DESC, e.event_id DESC LIMIT 500`,
         [req.user.user_id]
       )
@@ -2666,39 +2769,34 @@ async function createDonorReminderNotifications(userId) {
     `INSERT IGNORE INTO in_app_notifications
        (recipient_user_id, title, message, notification_type, dedupe_key, created_at)
      SELECT d.user_id, 'Eligibility review is approaching',
-            'Your configured recovery interval is approaching its review date. This reminder is informational; qualified staff must determine eligibility.',
+            'Your three-calendar-month waiting period is approaching its review date. This reminder is informational; qualified staff must determine eligibility.',
             'eligibility_review_approaching',
             CONCAT('eligibility-review-upcoming:', d.user_id, ':',
-              DATE_FORMAT(COALESCE(d.next_eligible_date,
-                DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)), '%Y-%m-%d')),
+              DATE_FORMAT(${DONOR_REPORTED_NEXT_ELIGIBLE_SQL}, '%Y-%m-%d')),
             UTC_TIMESTAMP()
      FROM donors d
      WHERE d.user_id = ?
-       AND d.last_donation_date IS NOT NULL
-       AND COALESCE(d.next_eligible_date,
-         DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)) > UTC_DATE()
-       AND COALESCE(d.next_eligible_date,
-         DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH))
+       AND ${DONOR_REPORTED_LAST_DONATION_SQL} IS NOT NULL
+       AND ${DONOR_REPORTED_NEXT_ELIGIBLE_SQL} > UTC_DATE()
+       AND ${DONOR_REPORTED_NEXT_ELIGIBLE_SQL}
            <= DATE_ADD(UTC_DATE(), INTERVAL 7 DAY)
-       AND NOT (${DONOR_ELIGIBILITY_SQL})`,
+       AND d.eligibility_status <> 'eligible'`,
     [userId]
   );
   await db.execute(
     `INSERT IGNORE INTO in_app_notifications
        (recipient_user_id, title, message, notification_type, dedupe_key, created_at)
-     SELECT d.user_id, 'Eligibility review is due',
-            'Your configured recovery interval has passed. Please review your eligibility portal and request qualified staff review.',
+     SELECT d.user_id, 'Waiting period ended — review required',
+            'Your three-calendar-month waiting period has ended. Open the Donor Eligibility Portal to request qualified staff review. Any reported donation date must be verified before eligibility can be confirmed.',
             'eligibility_review_due',
             CONCAT('eligibility-review-due:', d.user_id, ':',
-              DATE_FORMAT(COALESCE(d.next_eligible_date,
-                DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)), '%Y-%m-%d')),
+              DATE_FORMAT(${DONOR_REPORTED_NEXT_ELIGIBLE_SQL}, '%Y-%m-%d')),
             UTC_TIMESTAMP()
      FROM donors d
      WHERE d.user_id = ?
-       AND d.last_donation_date IS NOT NULL
-       AND COALESCE(d.next_eligible_date,
-         DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)) <= UTC_DATE()
-       AND NOT (${DONOR_ELIGIBILITY_SQL})`,
+       AND ${DONOR_REPORTED_LAST_DONATION_SQL} IS NOT NULL
+       AND ${DONOR_REPORTED_NEXT_ELIGIBLE_SQL} <= UTC_DATE()
+       AND d.eligibility_status <> 'eligible'`,
     [userId]
   );
   await db.execute(
@@ -2990,6 +3088,8 @@ app.get(['/api/donor/notifications', '/api/donor/emergency-requests'],
                    WHEN dr.response = 'busy' THEN 'Busy'
                    ELSE 'Declined' END AS response_status,
               CASE
+                WHEN NOT (${DONOR_MATCHING_ELIGIBILITY_SQL})
+                  OR (${DONOR_MEDICAL_RESTRICTION_SQL}) THEN 'Not Available'
                 WHEN d.available = 1 AND d.last_confirmed_at IS NOT NULL
                      AND COALESCE(d.availability_mode, 'general') = 'general'
                      AND COALESCE(d.availability_starts_at, d.last_confirmed_at) <= UTC_TIMESTAMP()
@@ -3242,6 +3342,8 @@ app.get('/api/my-emergency-responses', requireDatabase, requireSession, async (r
               END AS patient_response_status,
               CASE
                 WHEN dr.donor_user_id IS NULL OR d.emergency_response_consent = 0 THEN NULL
+                WHEN NOT (${DONOR_MATCHING_ELIGIBILITY_SQL})
+                  OR (${DONOR_MEDICAL_RESTRICTION_SQL}) THEN 'Not Available'
                 WHEN d.available = 1 AND d.last_confirmed_at IS NOT NULL
                      AND COALESCE(d.availability_starts_at, d.last_confirmed_at) <= UTC_TIMESTAMP()
                      AND d.availability_expires_at > UTC_TIMESTAMP() THEN 'Available'
@@ -3348,22 +3450,23 @@ app.get('/api/my-emergency-responses', requireDatabase, requireSession, async (r
 app.post('/api/my-emergency-requests/:requestId/confirm-donor', requireDatabase, requireSession,
   rateLimit(20, 60 * 1000), async (req, res) => {
     if (req.user.role !== 'patient') {
-      return res.status(403).json({ message: 'Only the patient who created the request can select a responding donor.' });
+      return res.status(403).json({ message: 'Only the patient who created the request can select a donor for coordination.' });
     }
     const requestId = typeof req.params.requestId === 'string' ? req.params.requestId : '';
     const donorUserId = String(req.body?.donor_user_id ?? '');
     if (!/^[1-9]\d{0,19}$/.test(requestId) || !/^[1-9]\d{0,19}$/.test(donorUserId)) {
-      return res.status(400).json({ message: 'Choose a valid request and donor response.' });
+      return res.status(400).json({ message: 'Choose a valid request and donor.' });
     }
 
     const connection = await db.getConnection();
     try {
       await connection.beginTransaction();
       const [[request]] = await connection.execute(
-        `SELECT request_id, needed_at, status, selected_donor_user_id
-         FROM blood_requests
-         WHERE request_id = ? AND user_id = ?
-         FOR UPDATE`,
+        `SELECT request_id, needed_at, status, selected_donor_user_id,
+                blood_group, city, state
+        FROM blood_requests
+        WHERE request_id = ? AND user_id = ?
+        FOR UPDATE`,
         [requestId, req.user.user_id]
       );
       if (!request) {
@@ -3379,33 +3482,86 @@ app.post('/api/my-emergency-requests/:requestId/confirm-donor', requireDatabase,
         await connection.rollback();
         return res.status(409).json({ message: 'A donor is already selected for this request. Coordinate with the hospital or blood bank if the selection needs to change.' });
       }
+      if (String(request.selected_donor_user_id) === donorUserId &&
+          request.status === 'Donor Selected') {
+        await connection.rollback();
+        return res.json({
+          request_id: requestId,
+          selected_donor_user_id: donorUserId,
+          request_status: 'Donor Selected',
+          message: 'Donor selected successfully. Awaiting coordination.'
+        });
+      }
 
+      const compatibleBloodGroups = getCompatibleDonorBloodGroups(request.blood_group);
       const [[candidate]] = await connection.execute(
-        `SELECT dr.donor_user_id
-         FROM donor_request_responses dr
-         JOIN blood_requests r ON r.request_id = dr.request_id
-         JOIN donors d ON d.user_id = dr.donor_user_id
-         JOIN users matched_user ON matched_user.user_id = dr.donor_user_id
-           AND matched_user.role = 'donor'
-         WHERE dr.request_id = ? AND dr.donor_user_id = ?
-           AND dr.response = 'can_help'
-           AND dr.contact_sharing_consent = 1
-           AND ${DONOR_EMERGENCY_RESPONSE_ELIGIBILITY_SQL}
+        `SELECT d.user_id
+         FROM donors d
+         JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'
+         WHERE d.user_id = ?
+           AND d.blood_group IN (${compatibleBloodGroups.map(() => '?').join(', ')})
+           AND ${normalizedLocationSql(DONOR_CITY_SQL)} = LOWER(?)
+           AND ${normalizedLocationSql(DONOR_STATE_SQL)} = LOWER(?)
+           AND d.available = 1
+           AND d.availability_status = 'available'
+           AND d.public_contact_consent = 1
+           AND d.last_confirmed_at IS NOT NULL
+           AND ${DONOR_MATCHING_ELIGIBILITY_SQL}
+           AND (
+             (COALESCE(d.availability_mode, 'general') = 'general'
+               AND COALESCE(d.availability_starts_at, d.last_confirmed_at) <= UTC_TIMESTAMP()
+               AND d.availability_expires_at > UTC_TIMESTAMP())
+             OR
+             (COALESCE(d.availability_mode, 'general') = 'selected_dates'
+               AND EXISTS (
+                 SELECT 1 FROM donor_availability_dates ad
+                 WHERE ad.donor_user_id = d.user_id
+                   AND ad.available_date = DATE(?)
+                   AND ad.status = 'available'
+               ))
+           )
          LIMIT 1`,
-        [requestId, donorUserId]
+        [donorUserId, ...compatibleBloodGroups, request.city, request.state, request.needed_at]
       );
+      let acceptedResponse = null;
       if (!candidate) {
+        const [[response]] = await connection.execute(
+          `SELECT dr.donor_user_id
+           FROM donor_request_responses dr
+           JOIN donors d ON d.user_id = dr.donor_user_id
+           JOIN users matched_user ON matched_user.user_id = dr.donor_user_id
+             AND matched_user.role = 'donor'
+           JOIN blood_requests r ON r.request_id = dr.request_id
+           WHERE dr.request_id = ? AND dr.donor_user_id = ?
+             AND dr.response = 'can_help'
+             AND dr.contact_sharing_consent = 1
+             AND ${DONOR_EMERGENCY_RESPONSE_ELIGIBILITY_SQL}
+           LIMIT 1`,
+          [requestId, donorUserId]
+        );
+        acceptedResponse = response;
+      }
+      if (!candidate && !acceptedResponse) {
         await connection.rollback();
         return res.status(409).json({
-          message: 'This donor is no longer eligible for selection, has not accepted, or has not consented to share contact details.'
+          message: 'This donor is no longer an available match or eligible for selection. Refresh availability and try again.'
         });
       }
 
       await connection.execute(
         `UPDATE blood_requests
-         SET selected_donor_user_id = ?, selected_donor_confirmed_at = UTC_TIMESTAMP()
+         SET selected_donor_user_id = ?, selected_donor_confirmed_at = UTC_TIMESTAMP(),
+             status = 'Donor Selected'
          WHERE request_id = ? AND user_id = ?`,
         [donorUserId, requestId, req.user.user_id]
+      );
+      await connection.execute(
+        `INSERT INTO blood_request_events
+           (request_id, actor_user_id, event_type, previous_status, new_status, details)
+         VALUES (?, ?, 'patient_selected_donor', ?, 'Donor Selected', ?)`,
+        [requestId, req.user.user_id, request.status, JSON.stringify({
+          selected_donor_user_id: donorUserId
+        })]
       );
       await connection.execute(
         `INSERT IGNORE INTO in_app_notifications
@@ -3419,7 +3575,9 @@ app.post('/api/my-emergency-requests/:requestId/confirm-donor', requireDatabase,
       await connection.commit();
       res.json({
         request_id: requestId,
-        message: 'Donor selected for coordination. This is not medical approval or a guarantee of donation; coordinate with the hospital or blood bank.'
+        selected_donor_user_id: donorUserId,
+        request_status: 'Donor Selected',
+        message: 'Donor selected successfully. Awaiting coordination.'
       });
     } catch (error) {
       await connection.rollback().catch(() => {});
@@ -3825,6 +3983,7 @@ app.post('/api/register', rateLimit(5, 15 * 60 * 1000), requireDatabase, async (
     city,
     place,
     last_donation_date: lastDonationDate,
+    has_donated_before: hasDonatedBefore,
     public_contact_consent: publicContactConsent,
     hospital_name: submittedHospitalName,
     units_required: submittedUnitsRequired,
@@ -3859,12 +4018,15 @@ app.post('/api/register', rateLimit(5, 15 * 60 * 1000), requireDatabase, async (
     !isNonEmptyString(city, 80) ||
     !isNonEmptyString(state, 80) ||
     !isNonEmptyString(place, 100) ||
+    (role === 'donor' && typeof hasDonatedBefore !== 'boolean') ||
+    (role === 'donor' && hasDonatedBefore &&
+      (!isValidDateOnly(lastDonationDate) ||
+       lastDonationDate > new Date().toISOString().slice(0, 10))) ||
+    (role === 'donor' && !hasDonatedBefore && lastDonationDate != null && lastDonationDate !== '') ||
     (role === 'patient' &&
       (!isNonEmptyString(hospitalName, 150) ||
        !Number.isInteger(submittedUnitsRequired) || submittedUnitsRequired < 1 || submittedUnitsRequired > 20 ||
        !REQUEST_URGENCIES.has(urgency))) ||
-    (lastDonationDate !== null && lastDonationDate !== '' &&
-      (!isValidDateOnly(lastDonationDate) || lastDonationDate > new Date().toISOString().slice(0, 10))) ||
     typeof publicContactConsent !== 'boolean' ||
     consent !== true
   ) {
@@ -3893,7 +4055,8 @@ app.post('/api/register', rateLimit(5, 15 * 60 * 1000), requireDatabase, async (
         city.trim(),
         state.trim(),
         place.trim(),
-        lastDonationDate || null,
+        hasDonatedBefore ? lastDonationDate : null,
+        hasDonatedBefore ? 1 : 0,
         0,
         publicContactConsent ? 1 : 0,
         null,
@@ -3904,12 +4067,12 @@ app.post('/api/register', rateLimit(5, 15 * 60 * 1000), requireDatabase, async (
         await connection.execute(
           `INSERT INTO donors
            (user_id, full_name, age, gender, blood_group, phone, city, state, place,
-            last_donation_date, available, is_available, public_contact_consent,
+            last_donation_date, has_donated_before, available, is_available, public_contact_consent,
             availability_expires_at, available_until, availability_status,
             availability_mode, last_confirmed_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
-            ...donorValues.slice(0, 10),
+            ...donorValues.slice(0, 11),
              0,
              0,
              publicContactConsent ? 1 : 0,
@@ -3924,12 +4087,27 @@ app.post('/api/register', rateLimit(5, 15 * 60 * 1000), requireDatabase, async (
         await connection.execute(
           `INSERT INTO donors
            (user_id, full_name, age, gender, blood_group, phone, city, state, place,
-            last_donation_date, available, public_contact_consent, availability_expires_at,
+            last_donation_date, has_donated_before, available, public_contact_consent, availability_expires_at,
             availability_status, last_confirmed_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           donorValues
         );
       }
+      if (hasDonatedBefore) {
+        const [reportResult] = await connection.execute(
+          `INSERT INTO donor_reported_donations
+           (donor_user_id, donation_date, report_status, reported_at)
+           VALUES (?, ?, 'pending', UTC_TIMESTAMP())`,
+          [userResult.insertId, lastDonationDate]
+        );
+        await saveAdminNotifications(connection, {
+          title: 'Donor-reported donation needs verification',
+          message: `A newly registered donor submitted a donation date for verification (report ${reportResult.insertId}).`,
+          type: 'donation_report',
+          dedupeKey: `donation-report:${reportResult.insertId}:${lastDonationDate}`
+        });
+      }
+      await refreshDonorEligibilityStatuses(connection, userResult.insertId);
     }
     if (role === 'patient') {
       await connection.execute(
@@ -3956,10 +4134,14 @@ app.post('/api/register', rateLimit(5, 15 * 60 * 1000), requireDatabase, async (
     await connection.commit();
     clearSessionCookie(res);
     clearAdminSessionCookie(res);
+    const accountStatusMessage = role === 'donor' && hasDonatedBefore &&
+      addCalendarMonths(lastDonationDate, DONATION_ELIGIBILITY_MONTHS) > new Date().toISOString().slice(0, 10)
+      ? ' Your donor account is LOCKED until the three-month waiting period ends; your reported date is awaiting staff verification.'
+      : '';
     res.status(201).json({
       message: role === 'patient'
         ? 'Account and blood request created. Please log in.'
-        : 'Account created. Please log in.'
+        : `Account created. Please log in.${accountStatusMessage}`
     });
   } catch (error) {
     if (connection) await connection.rollback().catch(() => {});
@@ -4142,6 +4324,7 @@ app.patch('/api/admin/blood-requests/:requestId/confirm', requireDatabase,
 
 app.get('/api/admin/dashboard', requireDatabase, requireAdminConfigured, requireAdmin, async (req, res) => {
   try {
+    await refreshDonorEligibilityStatuses();
     const [[countRows], [donors], [patients], [patientRequests], [bloodRequests], [recentDonations]] = await Promise.all([
       db.execute(
         `SELECT
@@ -4157,35 +4340,62 @@ app.get('/api/admin/dashboard', requireDatabase, requireAdminConfigured, require
            (SELECT COUNT(*) FROM donors d WHERE (${DONOR_AVAILABILITY_STATUS_SQL}) = 'unconfirmed') AS unconfirmed_donor_count,
            (SELECT COUNT(*) FROM donors d WHERE (${DONOR_AVAILABILITY_STATUS_SQL}) = 'expired') AS expired_donor_count,
            (SELECT COUNT(*) FROM donors d
-            WHERE COALESCE(d.next_eligible_date,
-              DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)) > UTC_DATE()) AS donors_in_cooldown,
+            WHERE d.donation_status = 'waiting_period') AS donors_in_cooldown,
            (SELECT COUNT(*) FROM donors d
-            WHERE d.last_donation_date IS NOT NULL
-              AND COALESCE(d.next_eligible_date,
-                DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)) <= UTC_DATE()
-              AND NOT (${DONOR_ELIGIBILITY_SQL})) AS donors_awaiting_eligibility_review,
+            WHERE d.donation_status = 'review_due'
+              AND d.eligibility_status <> 'eligible') AS donors_awaiting_eligibility_review,
            (SELECT COUNT(*) FROM donors d
             WHERE (${DONOR_AVAILABILITY_STATUS_SQL}) = 'expired') AS stale_availability_count,
            (SELECT COUNT(*) FROM blood_requests WHERE status IN ('Pending Verification', 'Under Review')) AS pending_emergency_requests`
       ),
       db.execute(
-        `SELECT u.user_id, u.username, u.full_name, u.email, u.age, u.gender, u.blood_group,
-                u.phone, u.city, u.state, u.place,
+        `SELECT u.user_id, u.username, u.full_name, u.email, u.age, u.gender, d.blood_group,
+                u.phone, ${DONOR_CITY_SQL} AS city, ${DONOR_STATE_SQL} AS state,
+                ${DONOR_AREA_SQL} AS place,
                 DATE_FORMAT(u.created_at, '%Y-%m-%dT%H:%i:%sZ') AS registered_at,
-                DATE_FORMAT(d.last_donation_date, '%Y-%m-%d') AS last_donation_date,
-                DATE_FORMAT(COALESCE(d.next_eligible_date,
-                  DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)),
-                  '%Y-%m-%d') AS next_eligible_date,
-                CASE
-                  WHEN COALESCE(d.next_eligible_date,
-                    DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)) > UTC_DATE()
-                    THEN 'in_cooldown'
-                  WHEN (${DONOR_ADMIN_CONFIRM_ELIGIBILITY_SQL}) THEN 'eligible'
-                  ELSE 'awaiting_review'
-                END AS eligibility_status,
+                DATE_FORMAT(${DONOR_REPORTED_LAST_DONATION_SQL}, '%Y-%m-%d') AS last_donation_date,
+                DATE_FORMAT(${DONOR_REPORTED_NEXT_ELIGIBLE_SQL}, '%Y-%m-%d') AS next_eligible_date,
+                d.has_donated_before,
+                d.donation_status, d.eligibility_status, d.account_status,
+                DATE_FORMAT(d.eligible_for_review_at, '%Y-%m-%d') AS eligible_for_review_at,
+                CASE WHEN (${DONOR_REPORTED_NEXT_ELIGIBLE_SQL} IS NULL
+                           OR ${DONOR_REPORTED_NEXT_ELIGIBLE_SQL} <= UTC_DATE())
+                          AND (d.has_donated_before = 0
+                               OR ${DONOR_REPORTED_LAST_DONATION_SQL} IS NOT NULL)
+                          AND NOT EXISTS (
+                            SELECT 1 FROM donor_reported_donations pending_report
+                            WHERE pending_report.donor_user_id = d.user_id
+                              AND pending_report.report_status = 'pending'
+                          )
+                          AND EXISTS (
+                            SELECT 1 FROM donor_health_screenings current_screening
+                            WHERE current_screening.donor_user_id = d.user_id
+                              AND current_screening.screening_id = (
+                                SELECT latest_screening.screening_id
+                                FROM donor_health_screenings latest_screening
+                                WHERE latest_screening.donor_user_id = d.user_id
+                                ORDER BY latest_screening.submitted_at DESC,
+                                         latest_screening.screening_id DESC
+                                LIMIT 1
+                              )
+                              AND current_screening.review_status = 'Cleared'
+                              AND current_screening.health_data_consent_at IS NOT NULL
+                              AND current_screening.submitted_at >= COALESCE(
+                                (SELECT MAX(history.verified_at)
+                                 FROM donor_donation_history history
+                                 WHERE history.donor_user_id = d.user_id
+                                   AND history.verification_status = 'verified'),
+                                ${DONOR_EFFECTIVE_LAST_DONATION_SQL},
+                                '1000-01-01 00:00:00'
+                              )
+                          )
+                     THEN 1 ELSE 0 END AS can_admin_review_eligibility,
+                GREATEST(DATEDIFF(${DONOR_REPORTED_NEXT_ELIGIBLE_SQL}, UTC_DATE()), 0)
+                  AS remaining_waiting_days,
                 d.public_contact_consent AS availability_search_consent,
                 CASE WHEN d.public_contact_consent = 1
                   AND (${DONOR_ADMIN_CONFIRM_ELIGIBILITY_SQL})
+                  AND NOT (${DONOR_MEDICAL_RESTRICTION_SQL})
                   AND (
                     (COALESCE(d.availability_mode, 'general') = 'general'
                       AND d.availability_starts_at IS NOT NULL
@@ -4206,8 +4416,10 @@ app.get('/api/admin/dashboard', requireDatabase, requireAdminConfigured, require
                 (SELECT er.decision FROM donor_eligibility_reviews er
                  WHERE er.donor_user_id = d.user_id
                  ORDER BY er.reviewed_at DESC, er.review_id DESC LIMIT 1) AS eligibility_review_decision,
-                (SELECT reviewer.full_name FROM donor_eligibility_reviews er
-                 JOIN users reviewer ON reviewer.user_id = er.reviewed_by_user_id
+                (SELECT COALESCE(reviewer.full_name, admin_reviewer.username)
+                 FROM donor_eligibility_reviews er
+                 LEFT JOIN users reviewer ON reviewer.user_id = er.reviewed_by_user_id
+                 LEFT JOIN admin_users admin_reviewer ON admin_reviewer.admin_id = er.reviewed_by_admin_id
                  WHERE er.donor_user_id = d.user_id
                  ORDER BY er.reviewed_at DESC, er.review_id DESC LIMIT 1) AS eligibility_reviewed_by,
                 (SELECT DATE_FORMAT(er.reviewed_at, '%Y-%m-%dT%H:%i:%sZ')
@@ -4274,16 +4486,22 @@ app.get('/api/admin/dashboard', requireDatabase, requireAdminConfigured, require
          ORDER BY request_date DESC, patient_id DESC`
       ),
       db.execute(
-        `SELECT CAST(request_id AS CHAR) AS request_id,
-                patient_reference AS patient_name, NULL AS age, NULL AS gender,
-                blood_group, hospital_details AS hospital_name, city,
-                district AS area, contact_phone AS contact_number, contact_name,
-                units AS units_required, urgency, status AS request_status,
-                DATE_FORMAT(created_at, '%Y-%m-%dT%H:%i:%sZ') AS request_date,
-                DATE_FORMAT(needed_at, '%Y-%m-%dT%H:%i:%sZ') AS needed_at,
+        `SELECT CAST(blood_requests.request_id AS CHAR) AS request_id,
+                blood_requests.patient_reference AS patient_name, NULL AS age, NULL AS gender,
+                blood_requests.blood_group, blood_requests.hospital_details AS hospital_name,
+                blood_requests.city, blood_requests.district AS area,
+                blood_requests.contact_phone AS contact_number, blood_requests.contact_name,
+                blood_requests.units AS units_required, blood_requests.urgency,
+                blood_requests.status AS request_status,
+                DATE_FORMAT(blood_requests.created_at, '%Y-%m-%dT%H:%i:%sZ') AS request_date,
+                DATE_FORMAT(blood_requests.needed_at, '%Y-%m-%dT%H:%i:%sZ') AS needed_at,
+                CAST(blood_requests.selected_donor_user_id AS CHAR) AS selected_donor_user_id,
+                CASE WHEN selected_donor.public_identity_consent = 1
+                     THEN COALESCE(NULLIF(TRIM(selected_donor.full_name), ''), NULLIF(TRIM(selected_user.full_name), ''))
+                     ELSE 'Donor (name not shared)' END AS selected_donor_name,
                 CASE
-                  WHEN selected_donor_user_id IS NOT NULL
-                    THEN 'Patient confirmed donor for coordination'
+                    WHEN blood_requests.selected_donor_user_id IS NOT NULL
+                      THEN 'Patient confirmed donor for coordination'
                   WHEN EXISTS (
                     SELECT 1 FROM donor_request_responses confirmed_response
                     WHERE confirmed_response.request_id = blood_requests.request_id
@@ -4291,7 +4509,7 @@ app.get('/api/admin/dashboard', requireDatabase, requireAdminConfigured, require
                   ) THEN 'Awaiting patient confirmation'
                   ELSE 'Not confirmed'
                 END AS patient_confirmation_status,
-                DATE_FORMAT(selected_donor_confirmed_at, '%Y-%m-%dT%H:%i:%sZ')
+                DATE_FORMAT(blood_requests.selected_donor_confirmed_at, '%Y-%m-%dT%H:%i:%sZ')
                   AS patient_confirmed_at,
                 (SELECT COUNT(*) FROM donor_request_responses dr
                  WHERE dr.request_id = blood_requests.request_id) AS donors_notified,
@@ -4308,12 +4526,15 @@ app.get('/api/admin/dashboard', requireDatabase, requireAdminConfigured, require
                    AND (dr.response = 'expired'
                      OR (dr.response = 'pending' AND dr.response_deadline <= UTC_TIMESTAMP()))) AS responses_no_response
          FROM blood_requests
-         ORDER BY created_at DESC, request_id DESC`
+         LEFT JOIN donors selected_donor ON selected_donor.user_id = blood_requests.selected_donor_user_id
+         LEFT JOIN users selected_user ON selected_user.user_id = blood_requests.selected_donor_user_id
+         ORDER BY blood_requests.created_at DESC, blood_requests.request_id DESC`
       ),
       db.execute(
         `SELECT dh.donation_id, u.full_name, d.blood_group,
                 DATE_FORMAT(dh.donation_date, '%Y-%m-%d') AS donation_date,
-                DATE_FORMAT(dh.next_eligible_date, '%Y-%m-%d') AS next_eligible_date,
+               DATE_FORMAT(DATE_ADD(dh.donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH),
+                 '%Y-%m-%d') AS next_eligible_date,
                 DATE_FORMAT(dh.verified_at, '%Y-%m-%dT%H:%i:%sZ') AS verified_at
          FROM donor_donation_history dh
          JOIN users u ON u.user_id = dh.donor_user_id
@@ -4375,13 +4596,9 @@ app.patch('/api/admin/donors/:donorId/availability', requireDatabase, requireAdm
         `SELECT d.user_id, d.public_contact_consent, d.availability_mode,
                 d.last_confirmed_at, d.available,
                 (${DONOR_AVAILABILITY_STATUS_SQL}) AS current_availability_status,
-                (COALESCE(d.next_eligible_date,
-                  DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH))
-                  IS NULL
-                  OR COALESCE(d.next_eligible_date,
-                    DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH))
-                    <= UTC_DATE()) AS cooldown_clear,
-                (${DONOR_ADMIN_CONFIRM_ELIGIBILITY_SQL}) AS medically_eligible,
+                ${DONOR_COOLDOWN_CLEAR_SQL} AS cooldown_clear,
+                ((${DONOR_ADMIN_CONFIRM_ELIGIBILITY_SQL})
+                  AND NOT (${DONOR_MEDICAL_RESTRICTION_SQL})) AS medically_eligible,
                 (COALESCE(d.availability_mode, 'general') = 'general'
                   AND d.availability_starts_at IS NOT NULL
                   AND d.availability_expires_at > UTC_TIMESTAMP()
@@ -4450,6 +4667,21 @@ app.patch('/api/admin/donors/:donorId/availability', requireDatabase, requireAdm
         );
       }
 
+      if (PORTAL_SCHEMA) {
+        await connection.execute(
+          `INSERT INTO donor_availability
+             (donor_user_id, is_available, confirmed_at, expires_at)
+           SELECT user_id, available, last_confirmed_at, availability_expires_at
+           FROM donors
+           WHERE user_id = ?
+           ON DUPLICATE KEY UPDATE
+             is_available = VALUES(is_available),
+             confirmed_at = VALUES(confirmed_at),
+             expires_at = VALUES(expires_at)`,
+          [donorId]
+        );
+      }
+
       await connection.execute(
         `INSERT INTO admin_donor_availability_reviews
            (donor_user_id, admin_id, action, reason, reviewed_at)
@@ -4476,6 +4708,7 @@ app.patch('/api/admin/donors/:donorId/availability', requireDatabase, requireAdm
 
 app.get('/api/admin/donations', requireDatabase, requireAdminConfigured, requireAdmin, async (req, res) => {
   try {
+    await refreshDonorEligibilityStatuses();
     const [[donors], [donations], [corrections], [reportedDonations]] = await Promise.all([
       db.execute(
         `SELECT d.user_id AS donor_user_id, u.full_name, d.blood_group
@@ -4485,8 +4718,9 @@ app.get('/api/admin/donations', requireDatabase, requireAdminConfigured, require
       db.execute(
         `SELECT dh.donation_id, dh.donor_user_id, u.full_name, d.blood_group,
                 DATE_FORMAT(dh.donation_date, '%Y-%m-%d') AS donation_date,
-                dh.eligibility_interval_months,
-                DATE_FORMAT(dh.next_eligible_date, '%Y-%m-%d') AS next_eligible_date,
+                ${DONATION_ELIGIBILITY_MONTHS} AS eligibility_interval_months,
+                DATE_FORMAT(DATE_ADD(dh.donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH),
+                  '%Y-%m-%d') AS next_eligible_date,
                 dh.verification_status, dh.recorded_by_admin_username,
                 dh.verified_by_admin_username,
                 DATE_FORMAT(dh.verified_at, '%Y-%m-%dT%H:%i:%sZ') AS verified_at,
@@ -4638,22 +4872,11 @@ app.patch('/api/admin/donations/:donationId', requireDatabase, requireAdminConfi
       );
       await connection.execute(
         `UPDATE donors
-         SET last_donation_date = ?, next_eligible_date = ?, available = 0, is_available = 0,
-             availability_status = 'not_available', availability_mode = 'unavailable',
-             availability_starts_at = NULL, availability_expires_at = NULL, available_until = NULL,
-             public_contact_consent = 0, emergency_response_consent = 0
+         SET last_donation_date = ?, next_eligible_date = ?
          WHERE user_id = ?`,
         [latestDonation.donation_date, latestDonation.next_eligible_date, donation.donor_user_id]
       );
-      if (PORTAL_SCHEMA) {
-        await connection.execute(
-          `INSERT INTO donor_availability
-             (donor_user_id, is_available, confirmed_at, expires_at)
-           VALUES (?, 0, UTC_TIMESTAMP(), NULL)
-           ON DUPLICATE KEY UPDATE is_available = 0, confirmed_at = UTC_TIMESTAMP(), expires_at = NULL`,
-          [donation.donor_user_id]
-        );
-      }
+      await refreshDonorEligibilityStatuses(connection);
       await connection.commit();
       res.json({
         donation_id: donationId,
@@ -4673,6 +4896,7 @@ app.patch('/api/admin/donations/:donationId', requireDatabase, requireAdminConfi
 app.get('/api/admin/eligibility-requests', requireDatabase, requireAdminConfigured,
   requireAdmin, async (req, res) => {
     try {
+      await refreshDonorEligibilityStatuses();
       const [[requests], [reviews]] = await Promise.all([
         db.execute(
         `SELECT r.request_id, r.donor_user_id, u.full_name, d.blood_group,
@@ -4681,10 +4905,8 @@ app.get('/api/admin/eligibility-requests', requireDatabase, requireAdminConfigur
                 a.username AS reviewed_by,
                 DATE_FORMAT(r.reviewed_at, '%Y-%m-%dT%H:%i:%sZ') AS reviewed_at,
                 r.instructions,
-                DATE_FORMAT(d.last_donation_date, '%Y-%m-%d') AS last_donation_date,
-                DATE_FORMAT(COALESCE(d.next_eligible_date,
-                  DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)),
-                  '%Y-%m-%d') AS next_review_date,
+                DATE_FORMAT(${DONOR_EFFECTIVE_LAST_DONATION_SQL}, '%Y-%m-%d') AS last_donation_date,
+                DATE_FORMAT(${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL}, '%Y-%m-%d') AS next_review_date,
                 (SELECT er.decision FROM donor_eligibility_reviews er
                  WHERE er.donor_user_id = d.user_id
                  ORDER BY er.reviewed_at DESC, er.review_id DESC LIMIT 1) AS latest_staff_decision
@@ -4698,13 +4920,14 @@ app.get('/api/admin/eligibility-requests', requireDatabase, requireAdminConfigur
         ),
         db.execute(
           `SELECT er.review_id, er.donor_user_id, u.full_name, d.blood_group,
-                  er.decision, a.full_name AS reviewed_by,
+                  er.decision, COALESCE(a.full_name, admin_reviewer.username) AS reviewed_by,
                   DATE_FORMAT(er.reviewed_at, '%Y-%m-%dT%H:%i:%sZ') AS reviewed_at,
                   er.notes
            FROM donor_eligibility_reviews er
            JOIN users u ON u.user_id = er.donor_user_id
            JOIN donors d ON d.user_id = er.donor_user_id
-           JOIN users a ON a.user_id = er.reviewed_by_user_id
+           LEFT JOIN users a ON a.user_id = er.reviewed_by_user_id
+           LEFT JOIN admin_users admin_reviewer ON admin_reviewer.admin_id = er.reviewed_by_admin_id
            ORDER BY er.reviewed_at DESC, er.review_id DESC
            LIMIT 250`
         )
@@ -4732,8 +4955,7 @@ app.patch('/api/admin/eligibility-requests/:requestId', requireDatabase,
       await connection.beginTransaction();
       const [[request]] = await connection.execute(
         `SELECT r.request_id, r.donor_user_id, r.request_status,
-                COALESCE(d.next_eligible_date,
-                  DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)) AS next_review_date
+                ${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL} AS next_review_date
          FROM donor_eligibility_review_requests r
          JOIN donors d ON d.user_id = r.donor_user_id
          WHERE r.request_id = ? FOR UPDATE`,
@@ -4790,6 +5012,108 @@ app.patch('/api/admin/eligibility-requests/:requestId', requireDatabase,
     }
   });
 
+app.post('/api/admin/donors/:donorId/eligibility-review', requireDatabase,
+  requireAdminConfigured, requireAdmin, rateLimit(30, 60 * 60 * 1000), async (req, res) => {
+    const donorId = Number(req.params.donorId);
+    const decision = req.body?.decision;
+    const notes = typeof req.body?.notes === 'string' ? req.body.notes.trim() : '';
+    if (!Number.isSafeInteger(donorId) || donorId < 1 ||
+        !['eligible', 'deferred'].includes(decision) || notes.length > 500) {
+      return res.status(400).json({
+        message: 'Choose an eligible or deferred review result and keep notes under 500 characters.'
+      });
+    }
+
+    const connection = await db.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [[donor]] = await connection.execute(
+        `SELECT d.user_id, d.has_donated_before,
+                ${DONOR_REPORTED_LAST_DONATION_SQL} AS last_donation_date,
+                ${DONOR_REPORTED_NEXT_ELIGIBLE_SQL} AS next_eligible_date,
+                ${DONOR_REPORTED_NEXT_ELIGIBLE_SQL} > UTC_DATE() AS waiting_period_active,
+                EXISTS (
+                  SELECT 1 FROM donor_reported_donations pending_report
+                  WHERE pending_report.donor_user_id = d.user_id
+                    AND pending_report.report_status = 'pending'
+                ) AS has_pending_donation_report
+         FROM donors d
+         JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'
+         WHERE d.user_id = ? FOR UPDATE`,
+        [donorId]
+      );
+      if (!donor) {
+        await connection.rollback();
+        return res.status(404).json({ message: 'Donor profile was not found.' });
+      }
+      const hasNeverDonated = donor.has_donated_before !== null &&
+        Number(donor.has_donated_before) === 0;
+      if (donor.waiting_period_active || donor.has_pending_donation_report ||
+          (!donor.last_donation_date && !hasNeverDonated)) {
+        await connection.rollback();
+        return res.status(409).json({
+          message: 'The waiting period must be complete and donation history must be verified before eligibility review.'
+        });
+      }
+
+      const [[screening]] = await connection.execute(
+        `SELECT screening_id, review_status, submitted_at, health_data_consent_at
+         FROM donor_health_screenings
+         WHERE donor_user_id = ?
+         ORDER BY submitted_at DESC, screening_id DESC
+         LIMIT 1 FOR UPDATE`,
+        [donorId]
+      );
+      const [[latestDonation]] = await connection.execute(
+        `SELECT GREATEST(
+                  COALESCE((SELECT MAX(history.verified_at)
+                            FROM donor_donation_history history
+                            WHERE history.donor_user_id = d.user_id
+                              AND history.verification_status = 'verified'),
+                           '1000-01-01 00:00:00'),
+                  COALESCE(${DONOR_EFFECTIVE_LAST_DONATION_SQL},
+                           '1000-01-01 00:00:00')
+                ) AS screening_since
+         FROM donors d WHERE d.user_id = ?`,
+        [donorId]
+      );
+      const screeningAfterDonation = screening &&
+        new Date(screening.submitted_at).getTime() >=
+          new Date(latestDonation.screening_since).getTime();
+      if (!screening || screening.review_status !== 'Cleared' ||
+          !screening.health_data_consent_at || !screeningAfterDonation) {
+        await connection.rollback();
+        return res.status(409).json({
+          message: 'A current, cleared health screening with consent, submitted after the latest verified donation, is required.'
+        });
+      }
+
+      await connection.execute(
+        `INSERT INTO donor_eligibility_reviews
+           (donor_user_id, decision, reviewed_by_user_id, reviewed_by_admin_id,
+            reviewed_at, notes)
+         VALUES (?, ?, NULL, ?, UTC_TIMESTAMP(), ?)`,
+        [donorId, decision, req.admin.admin_id, notes || null]
+      );
+      await refreshDonorEligibilityStatuses(connection, donorId);
+      await connection.commit();
+      res.json({
+        decision,
+        eligibility_status: decision === 'eligible' ? 'eligible' : 'review_required',
+        reviewed_at: new Date().toISOString(),
+        message: decision === 'eligible'
+          ? 'Eligibility review recorded. Availability remains separate and must be confirmed by the donor.'
+          : 'Eligibility review recorded as deferred. The donor remains excluded from live matching.'
+      });
+    } catch (error) {
+      await connection.rollback().catch(() => {});
+      console.error('Admin donor eligibility review failed:', error.code || error.message);
+      res.status(500).json({ message: 'Could not save the donor eligibility review.' });
+    } finally {
+      connection.release();
+    }
+  });
+
 app.post('/api/admin/donors/:donorId/donations', requireDatabase, requireAdminConfigured,
   requireAdmin, rateLimit(30, 60 * 60 * 1000), async (req, res) => {
     const donorId = Number(req.params.donorId);
@@ -4823,14 +5147,18 @@ app.post('/api/admin/donors/:donorId/donations', requireDatabase, requireAdminCo
         [donorId, donationDate, DONATION_ELIGIBILITY_MONTHS, nextEligibleDate,
           req.admin.username, req.admin.username, notes || null]
       );
+      const [[latestDonation]] = await connection.execute(
+        `SELECT donation_date, next_eligible_date
+         FROM donor_donation_history
+         WHERE donor_user_id = ? AND verification_status = 'verified'
+         ORDER BY donation_date DESC, donation_id DESC LIMIT 1`,
+        [donorId]
+      );
       await connection.execute(
         `UPDATE donors
-         SET last_donation_date = ?, next_eligible_date = ?, available = 0, is_available = 0,
-             availability_status = 'not_available', availability_mode = 'unavailable',
-             availability_starts_at = NULL, availability_expires_at = NULL, available_until = NULL,
-             public_contact_consent = 0, emergency_response_consent = 0
+         SET last_donation_date = ?, next_eligible_date = ?
          WHERE user_id = ?`,
-        [donationDate, nextEligibleDate, donorId]
+        [latestDonation.donation_date, latestDonation.next_eligible_date, donorId]
       );
       const [verifiedReports] = await connection.execute(
         `UPDATE donor_reported_donations
@@ -4848,20 +5176,12 @@ app.post('/api/admin/donors/:donorId/donations', requireDatabase, requireAdminCo
           dedupeKey: `donation-report-verified:${donorId}:${donationDate}`
         });
       }
-      if (PORTAL_SCHEMA) {
-        await connection.execute(
-          `INSERT INTO donor_availability
-             (donor_user_id, is_available, confirmed_at, expires_at)
-           VALUES (?, 0, UTC_TIMESTAMP(), NULL)
-           ON DUPLICATE KEY UPDATE is_available = 0, confirmed_at = UTC_TIMESTAMP(), expires_at = NULL`,
-          [donorId]
-        );
-      }
+      await refreshDonorEligibilityStatuses(connection);
       await connection.commit();
       res.status(201).json({
         donation_id: result.insertId,
-        donation_date: donationDate,
-        next_eligible_date: nextEligibleDate,
+        donation_date: formatDatabaseDateOnly(latestDonation.donation_date),
+        next_eligible_date: formatDatabaseDateOnly(latestDonation.next_eligible_date),
         verification_status: 'verified',
         message: 'Donation recorded and verified. The donor is excluded from matching until the interval passes and qualified staff make a new eligibility decision.'
       });
@@ -5234,20 +5554,20 @@ app.get('/api/availability/status', requireDatabase, requireSession, async (req,
     return res.status(403).json({ message: 'Only donor accounts can manage donor availability.' });
   }
   try {
+    await refreshDonorEligibilityStatuses();
     const [donors] = await db.execute(
       `SELECT availability_status, availability_mode, available, public_contact_consent,
               public_identity_consent, public_phone_consent,
               emergency_response_consent,
                 availability_unavailable_reason,
                 DATE_FORMAT(availability_return_at, '%Y-%m-%dT%H:%i:%sZ') AS expected_available_at,
-                DATE_FORMAT(last_donation_date, '%Y-%m-%d') AS recorded_last_donation_date,
+                DATE_FORMAT(${DONOR_REPORTED_LAST_DONATION_SQL}, '%Y-%m-%d') AS recorded_last_donation_date,
                 DATE_FORMAT((SELECT MAX(dh.donation_date) FROM donor_donation_history dh
                   WHERE dh.donor_user_id = d.user_id AND dh.verification_status = 'verified'),
                   '%Y-%m-%d') AS verified_last_donation_date,
-                DATE_FORMAT(COALESCE(next_eligible_date,
-                  DATE_ADD(last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)),
-                '%Y-%m-%d') AS next_eligible_date,
-              (${DONOR_ELIGIBILITY_SQL}) AS eligible_for_matching,
+                DATE_FORMAT(${DONOR_REPORTED_NEXT_ELIGIBLE_SQL}, '%Y-%m-%d') AS next_eligible_date,
+              donation_status, eligibility_status,
+              (${DONOR_MATCHING_ELIGIBILITY_SQL}) AS eligible_for_matching,
               COALESCE(availability_starts_at, last_confirmed_at) <= UTC_TIMESTAMP()
                 AND availability_expires_at > UTC_TIMESTAMP() AS confirmation_current,
               DATE_FORMAT(availability_starts_at, '%Y-%m-%dT%H:%i:%sZ') AS availability_starts_at,
@@ -5285,12 +5605,14 @@ app.get('/api/availability/status', requireDatabase, requireSession, async (req,
     );
     const hasCurrentSelectedDate = dates.some(date => date.status === 'available');
     const confirmed = Boolean(donors[0].last_confirmed_at);
-    const active = donors[0].available === 1 && confirmed &&
+    const active = donors[0].available === 1 &&
+      donors[0].availability_status === 'available' && confirmed &&
       (donors[0].availability_mode === 'selected_dates'
         ? hasCurrentSelectedDate
         : donors[0].availability_mode !== 'unavailable' &&
           donors[0].confirmation_current === 1);
-    const scheduled = donors[0].available === 1 && confirmed &&
+    const scheduled = donors[0].available === 1 &&
+      donors[0].availability_status === 'available' && confirmed &&
       donors[0].availability_mode !== 'selected_dates' &&
       Date.parse(donors[0].availability_starts_at) > Date.now() &&
       Date.parse(donors[0].available_until) > Date.now();
@@ -5317,6 +5639,8 @@ app.get('/api/availability/status', requireDatabase, requireSession, async (req,
       availability_mode: donors[0].availability_mode || 'general',
       is_available: Boolean(active),
       eligible_for_matching: Boolean(donors[0].eligible_for_matching),
+      donation_status: donors[0].donation_status,
+      eligibility_status: donors[0].eligibility_status,
       next_eligible_date: donors[0].next_eligible_date,
       recorded_last_donation_date: donors[0].recorded_last_donation_date,
       verified_last_donation_date: donors[0].verified_last_donation_date,
@@ -5428,24 +5752,14 @@ app.post('/api/availability/status', requireDatabase, requireSession, rateLimit(
     let reportedDonationDate = null;
     try {
       await connection.beginTransaction();
+      await refreshDonorEligibilityStatuses(connection);
       const [[donorBeforeUpdate]] = await connection.execute(
         `SELECT d.user_id,
-                DATE_FORMAT(COALESCE(
-                  (SELECT MAX(dh.donation_date) FROM donor_donation_history dh
-                   WHERE dh.donor_user_id = d.user_id AND dh.verification_status = 'verified'),
-                  d.last_donation_date), '%Y-%m-%d') AS recorded_donation_date,
-                DATE_FORMAT(COALESCE(
-                  (SELECT MAX(dh.next_eligible_date) FROM donor_donation_history dh
-                   WHERE dh.donor_user_id = d.user_id AND dh.verification_status = 'verified'),
-                  d.next_eligible_date,
-                  DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)),
-                  '%Y-%m-%d') AS next_eligible_date,
-                COALESCE(
-                  (SELECT MAX(dh.next_eligible_date) FROM donor_donation_history dh
-                   WHERE dh.donor_user_id = d.user_id AND dh.verification_status = 'verified'),
-                  d.next_eligible_date,
-                  DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)) > UTC_DATE()
-                  AS in_cooldown
+               d.eligibility_status,
+               DATE_FORMAT(${DONOR_EFFECTIVE_LAST_DONATION_SQL}, '%Y-%m-%d') AS recorded_donation_date,
+                DATE_FORMAT(${DONOR_REPORTED_NEXT_ELIGIBLE_SQL}, '%Y-%m-%d') AS next_eligible_date,
+                ${DONOR_REPORTED_NEXT_ELIGIBLE_SQL} > UTC_DATE() AS in_cooldown,
+                d.account_status
          FROM donors d WHERE d.user_id = ? FOR UPDATE`,
         [req.user.user_id]
       );
@@ -5465,10 +5779,22 @@ app.post('/api/availability/status', requireDatabase, requireSession, rateLimit(
           message: `Your reported donation date (${formatDatabaseDateOnly(pendingReport.donation_date)}) is awaiting authorized verification. Availability cannot be restored until staff reviews it.`
         });
       }
+      if (isAvailable && donorBeforeUpdate.account_status === 'LOCKED') {
+        await connection.rollback();
+        return res.status(409).json({
+          message: `Your donor account is LOCKED until ${donorBeforeUpdate.next_eligible_date || 'the waiting period ends'}. You cannot confirm availability during the three-month waiting period.`
+        });
+      }
       if (isAvailable && donorBeforeUpdate.in_cooldown) {
         await connection.rollback();
         return res.status(409).json({
           message: `Your donation cooldown is active until ${donorBeforeUpdate.next_eligible_date}. You cannot confirm availability before that date.`
+        });
+      }
+      if (isAvailable && donorBeforeUpdate.eligibility_status !== 'eligible') {
+        await connection.rollback();
+        return res.status(409).json({
+          message: 'A qualified eligibility review and current health screening are required before you can confirm availability.'
         });
       }
       if (status === 'not_available' && unavailabilityReason === 'recently_donated') {
@@ -5614,7 +5940,7 @@ app.post('/api/availability/status', requireDatabase, requireSession, rateLimit(
       `SELECT availability_status, available, public_contact_consent,
               public_identity_consent, public_phone_consent,
               emergency_response_consent, availability_mode,
-              (${DONOR_ELIGIBILITY_SQL}) AS eligible_for_matching,
+              (${DONOR_MATCHING_ELIGIBILITY_SQL}) AS eligible_for_matching,
               DATE_FORMAT(availability_starts_at, '%Y-%m-%dT%H:%i:%sZ') AS availability_starts_at,
               DATE_FORMAT(availability_expires_at, '%Y-%m-%dT%H:%i:%sZ') AS available_until,
               DATE_FORMAT(last_confirmed_at, '%Y-%m-%dT%H:%i:%sZ') AS last_confirmed_at
@@ -5700,12 +6026,13 @@ app.post('/api/availability/status', requireDatabase, requireSession, rateLimit(
 
 app.get('/api/availability/count', requireDatabase, requireSession, async (req, res) => {
   try {
+    await refreshDonorEligibilityStatuses();
     const [rows] = await db.execute(
       `SELECT COUNT(*) AS available_count
        FROM donors d
        WHERE d.available = 1
          AND d.public_contact_consent = 1
-         AND ${DONOR_ELIGIBILITY_SQL}
+         AND ${DONOR_MATCHING_ELIGIBILITY_SQL}
          AND d.last_confirmed_at IS NOT NULL
          AND COALESCE(d.availability_mode, 'general') = 'general'
          AND COALESCE(d.availability_starts_at, d.last_confirmed_at) <= UTC_TIMESTAMP()
@@ -5723,18 +6050,19 @@ app.get('/api/donor/donation-history', requireDatabase, requireSession, async (r
     return res.status(403).json({ message: 'Only donor accounts can view donation history.' });
   }
   try {
+    await refreshDonorEligibilityStatuses();
     const [[summary], [donations]] = await Promise.all([
       db.execute(
-        `SELECT DATE_FORMAT(d.last_donation_date, '%Y-%m-%d') AS last_donation_date,
-                DATE_FORMAT(COALESCE(d.next_eligible_date,
-                  DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)),
-                  '%Y-%m-%d') AS next_eligible_date
+        `SELECT DATE_FORMAT(${DONOR_REPORTED_LAST_DONATION_SQL}, '%Y-%m-%d') AS last_donation_date,
+                DATE_FORMAT(${DONOR_REPORTED_NEXT_ELIGIBLE_SQL}, '%Y-%m-%d') AS next_eligible_date,
+                d.donation_status, d.eligibility_status
          FROM donors d WHERE d.user_id = ? LIMIT 1`,
         [req.user.user_id]
       ),
       db.execute(
         `SELECT DATE_FORMAT(donation_date, '%Y-%m-%d') AS donation_date,
-                DATE_FORMAT(next_eligible_date, '%Y-%m-%d') AS next_eligible_date,
+                DATE_FORMAT(DATE_ADD(donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH),
+                  '%Y-%m-%d') AS next_eligible_date,
                 verification_status
          FROM donor_donation_history
          WHERE donor_user_id = ?
@@ -5756,18 +6084,111 @@ app.get('/api/donor/donation-history', requireDatabase, requireSession, async (r
   }
 });
 
+app.post('/api/donor/donation-reports', requireDatabase, requireSession,
+  rateLimit(5, 60 * 60 * 1000), async (req, res) => {
+    if (req.user.role !== 'donor') {
+      return res.status(403).json({ message: 'Only donor accounts can report a donation date.' });
+    }
+    const donationDate = req.body?.donation_date;
+    const today = new Date().toISOString().slice(0, 10);
+    if (!isValidDonationDate(donationDate, today)) {
+      return res.status(400).json({
+        message: 'Enter a valid donation date in YYYY-MM-DD format that is not in the future.'
+      });
+    }
+
+    const connection = await db.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [[donor]] = await connection.execute(
+        `SELECT d.user_id, ${DONOR_EFFECTIVE_LAST_DONATION_SQL} AS last_verified_donation
+         FROM donors d
+         JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'
+         WHERE d.user_id = ? FOR UPDATE`,
+        [req.user.user_id]
+      );
+      if (!donor) {
+        await connection.rollback();
+        return res.status(404).json({ message: 'No donor profile is linked to this account.' });
+      }
+      if (donor.last_verified_donation &&
+          donationDate <= formatDatabaseDateOnly(donor.last_verified_donation)) {
+        await connection.rollback();
+        return res.status(409).json({
+          message: 'Verified donation history can only be corrected by authorized staff.'
+        });
+      }
+
+      const [[pendingReport]] = await connection.execute(
+        `SELECT report_id FROM donor_reported_donations
+         WHERE donor_user_id = ? AND report_status = 'pending'
+         ORDER BY reported_at DESC, report_id DESC LIMIT 1 FOR UPDATE`,
+        [req.user.user_id]
+      );
+      let reportId;
+      if (pendingReport) {
+        reportId = pendingReport.report_id;
+        await connection.execute(
+          `UPDATE donor_reported_donations
+           SET donation_date = ?, reported_at = UTC_TIMESTAMP()
+           WHERE report_id = ? AND report_status = 'pending'`,
+          [donationDate, reportId]
+        );
+      } else {
+        const [result] = await connection.execute(
+          `INSERT INTO donor_reported_donations
+             (donor_user_id, donation_date, report_status, reported_at)
+           VALUES (?, ?, 'pending', UTC_TIMESTAMP())`,
+          [req.user.user_id, donationDate]
+        );
+        reportId = result.insertId;
+      }
+
+      await refreshDonorEligibilityStatuses(connection);
+      await saveAdminNotifications(connection, {
+        title: 'Donor-reported donation needs verification',
+        message: `A donor submitted a donation date for verification (report ${reportId}).`,
+        type: 'donation_report',
+        dedupeKey: `donation-report:${reportId}:${donationDate}`
+      });
+      await connection.commit();
+      const nextEligibleDate = addCalendarMonths(donationDate, DONATION_ELIGIBILITY_MONTHS);
+      res.status(pendingReport ? 200 : 201).json({
+        report_id: reportId,
+        donation_date: donationDate,
+        next_eligible_date: nextEligibleDate,
+        report_status: 'pending',
+        donation_status: nextEligibleDate > today ? 'waiting_period' : 'review_due',
+        eligibility_status: nextEligibleDate > today ? 'locked_waiting_period' : 'review_required',
+        message: 'Donation date saved. It is awaiting authorized verification; availability remains restricted until staff review.'
+      });
+    } catch (error) {
+      await connection.rollback().catch(() => {});
+      console.error('Donor donation-date report failed:', error.code || error.message);
+      res.status(500).json({ message: 'Could not save your reported donation date.' });
+    } finally {
+      connection.release();
+    }
+  });
+
 app.get('/api/donor/eligibility-portal', requireDatabase, requireSession, async (req, res) => {
   if (req.user.role !== 'donor') {
     return res.status(403).json({ message: 'Only donor accounts can view the eligibility portal.' });
   }
   try {
-    const [[donor], [donations]] = await Promise.all([
+    await refreshDonorEligibilityStatuses();
+    const [[[donor]], [donations]] = await Promise.all([
       db.execute(
-        `SELECT u.full_name AS donor_name, d.blood_group,
-                DATE_FORMAT(d.last_donation_date, '%Y-%m-%d') AS last_donation_date,
-                DATE_FORMAT(COALESCE(d.next_eligible_date,
-                  DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)),
-                  '%Y-%m-%d') AS next_review_date,
+        `SELECT u.user_id AS donor_id, u.full_name AS donor_name, d.blood_group,
+                ${DONOR_CITY_SQL} AS city, ${DONOR_AREA_SQL} AS area,
+                d.has_donated_before,
+                DATE_FORMAT(${DONOR_REPORTED_LAST_DONATION_SQL}, '%Y-%m-%d') AS last_donation_date,
+                DATE_FORMAT(${DONOR_REPORTED_NEXT_ELIGIBLE_SQL}, '%Y-%m-%d') AS next_review_date,
+                d.account_status,
+                DATE_FORMAT(d.eligible_for_review_at, '%Y-%m-%d') AS eligible_for_review_at,
+                (${DONOR_LATEST_PENDING_DONATION_SQL} IS NOT NULL) AS has_pending_donation_report,
+                DATE_FORMAT(${DONOR_LATEST_PENDING_DONATION_SQL}, '%Y-%m-%d') AS pending_donation_date,
+                d.donation_status, d.eligibility_status, d.availability_status,
                 d.available,
                 d.availability_mode,
                 d.public_contact_consent,
@@ -5787,8 +6208,10 @@ app.get('/api/donor/eligibility-portal', requireDatabase, requireSession, async 
                 (SELECT er.notes FROM donor_eligibility_reviews er
                  WHERE er.donor_user_id = d.user_id
                  ORDER BY er.reviewed_at DESC, er.review_id DESC LIMIT 1) AS latest_review_instructions,
-                (SELECT reviewer.full_name FROM donor_eligibility_reviews er
-                 JOIN users reviewer ON reviewer.user_id = er.reviewed_by_user_id
+                (SELECT COALESCE(reviewer.full_name, admin_reviewer.username)
+                 FROM donor_eligibility_reviews er
+                 LEFT JOIN users reviewer ON reviewer.user_id = er.reviewed_by_user_id
+                 LEFT JOIN admin_users admin_reviewer ON admin_reviewer.admin_id = er.reviewed_by_admin_id
                  WHERE er.donor_user_id = d.user_id
                  ORDER BY er.reviewed_at DESC, er.review_id DESC LIMIT 1) AS latest_reviewed_by,
                 (SELECT hs.review_status = 'Cleared' AND hs.health_data_consent_at IS NOT NULL
@@ -5806,7 +6229,7 @@ app.get('/api/donor/eligibility-portal', requireDatabase, requireSession, async 
                    (SELECT MAX(dh.verified_at) FROM donor_donation_history dh
                     WHERE dh.donor_user_id = d.user_id
                       AND dh.verification_status = 'verified'),
-                   d.last_donation_date, '1000-01-01 00:00:00')
+                   '1000-01-01 00:00:00')
                  FROM donor_health_screenings hs
                  WHERE hs.donor_user_id = d.user_id
                  ORDER BY hs.submitted_at DESC, hs.screening_id DESC LIMIT 1) AS screening_after_donation,
@@ -5836,7 +6259,8 @@ app.get('/api/donor/eligibility-portal', requireDatabase, requireSession, async 
       db.execute(
         `SELECT donation_id,
                 DATE_FORMAT(donation_date, '%Y-%m-%d') AS donation_date,
-                DATE_FORMAT(next_eligible_date, '%Y-%m-%d') AS next_review_date,
+               DATE_FORMAT(DATE_ADD(donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH),
+                 '%Y-%m-%d') AS next_review_date,
                 verification_status,
                 DATE_FORMAT(verified_at, '%Y-%m-%dT%H:%i:%sZ') AS verified_at
          FROM donor_donation_history
@@ -5848,20 +6272,21 @@ app.get('/api/donor/eligibility-portal', requireDatabase, requireSession, async 
     ]);
     if (!donor) return res.status(404).json({ message: 'No donor profile is linked to this account.' });
     const today = new Date().toISOString().slice(0, 10);
-    const decisionAfterDonation = donor.latest_reviewed_at &&
+    const decisionAfterDonation = !donor.has_pending_donation_report && donor.latest_reviewed_at &&
       (!donor.last_donation_verified_at ||
         new Date(donor.latest_reviewed_at).getTime() >= new Date(donor.last_donation_verified_at).getTime());
     const screeningCleared = Boolean(donor.latest_screening_cleared) &&
       Boolean(donor.screening_after_donation);
     const reviewAfterScreening = donor.latest_reviewed_at && donor.latest_screening_submitted_at &&
       new Date(donor.latest_reviewed_at).getTime() >= new Date(donor.latest_screening_submitted_at).getTime();
-    const eligibleDecisionCurrent = donor.latest_decision === 'eligible' &&
+    const eligibleDecisionCurrent = !donor.has_pending_donation_report &&
+      donor.latest_decision === 'eligible' &&
       Boolean(decisionAfterDonation && reviewAfterScreening && screeningCleared);
     const status = getEligibilityPortalStatus({
       lastDonationDate: donor.last_donation_date,
       nextReviewDate: donor.next_review_date,
       today,
-      latestDecision: donor.latest_decision,
+      latestDecision: donor.has_pending_donation_report ? null : donor.latest_decision,
       decisionAfterDonation: Boolean(
         donor.latest_decision === 'deferred'
           ? decisionAfterDonation
@@ -5875,6 +6300,11 @@ app.get('/api/donor/eligibility-portal', requireDatabase, requireSession, async 
       ? Math.max(0, getDaysBetweenDates(today, donor.next_review_date) ?? 0)
       : null;
     const eligibilityConfirmed = status === 'eligibility_confirmed';
+    const eligibilityStatus = getDonorEligibilityStatus({
+      nextReviewDate: donor.next_review_date,
+      today,
+      eligible: eligibilityConfirmed
+    });
     const availabilityConfirmedAt = donor.last_confirmed_at
       ? new Date(donor.last_confirmed_at).getTime()
       : Number.NaN;
@@ -5895,24 +6325,41 @@ app.get('/api/donor/eligibility-portal', requireDatabase, requireSession, async 
       Number.isFinite(availabilityConfirmedAt) &&
       Number.isFinite(availabilityExpiresAt) &&
       availabilityExpiresAt > Date.now();
-    const eligibilityReason = status === 'recovery_period_in_progress'
-      ? `The configured recovery interval remains in effect until ${donor.next_review_date}. This is a preliminary date, not medical approval.`
+    const eligibilityReason = donor.has_pending_donation_report
+      ? `Your reported donation date is awaiting authorized verification. Availability remains restricted until staff review.${donor.next_review_date > today
+        ? ` The reported waiting-period date is ${donor.next_review_date}; this is not medical approval.`
+        : ''}`
+      : status === 'recovery_period_in_progress'
+      ? `The three-calendar-month waiting period remains in effect until ${donor.next_review_date}. This is a preliminary date, not medical approval.`
       : status === 'temporarily_ineligible'
         ? donor.latest_review_instructions || 'An authorized reviewer recorded a temporary deferral. Contact the reviewing blood bank for next steps.'
         : status === 'awaiting_eligibility_review'
           ? 'Your information is awaiting review by authorized staff; a submitted request is not an eligibility decision.'
           : status === 'eligible_for_review'
-            ? 'The configured recovery interval has elapsed and screening is cleared. Qualified staff must still complete the eligibility review.'
+            ? 'The three-calendar-month waiting period has elapsed and screening is cleared. Qualified staff must still complete the eligibility review.'
             : status === 'eligibility_confirmed'
               ? 'A qualified staff member has confirmed eligibility based on the latest screening and donation record.'
               : 'A current health screening and qualified staff review are required before eligibility can be confirmed.';
     res.set('Cache-Control', 'no-store');
     res.json({
       summary: {
+        donor_id: donor.donor_id,
         donor_name: donor.donor_name,
         blood_group: donor.blood_group,
+        city: donor.city,
+        area: donor.area,
+        has_donated_before: donor.has_donated_before === null
+          ? null
+          : Boolean(donor.has_donated_before),
         last_donation_date: donor.last_donation_date,
         next_review_date: donor.next_review_date,
+        has_pending_donation_report: Boolean(donor.has_pending_donation_report),
+        pending_donation_date: donor.pending_donation_date,
+        donation_status: donor.donation_status,
+        eligibility_status: eligibilityStatus,
+        availability_status: donor.availability_status,
+        account_status: donor.account_status,
+        eligible_for_review_at: donor.eligible_for_review_at,
         remaining_waiting_days: remainingWaitingDays,
         eligibility_reason: eligibilityReason,
         days_since_last_donation: progress.daysSinceDonation,
@@ -5920,7 +6367,7 @@ app.get('/api/donor/eligibility-portal', requireDatabase, requireSession, async 
         recovery_progress_percent: progress.progressPercent,
         status,
         can_appear_in_live_matching: canAppearInMatching,
-        can_request_review: canRequestEligibilityReview({
+        can_request_review: !donor.has_pending_donation_report && canRequestEligibilityReview({
           today,
           nextReviewDate: donor.next_review_date,
           screeningCleared,
@@ -5959,12 +6406,8 @@ app.post('/api/donor/eligibility-review-requests', requireDatabase, requireSessi
       await connection.beginTransaction();
       const [[donor]] = await connection.execute(
         `SELECT d.user_id,
-                DATE_FORMAT(COALESCE(d.next_eligible_date,
-                  DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)),
-                  '%Y-%m-%d') AS next_review_date,
-                COALESCE(d.next_eligible_date,
-                  DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)) <= UTC_DATE()
-                  AS recovery_complete,
+                DATE_FORMAT(${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL}, '%Y-%m-%d') AS next_review_date,
+                ${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL} <= UTC_DATE() AS recovery_complete,
                         d.last_confirmed_at,
                         (SELECT hs.review_status = 'Cleared' AND hs.health_data_consent_at IS NOT NULL
                          FROM donor_health_screenings hs
@@ -5977,7 +6420,7 @@ app.post('/api/donor/eligibility-review-requests', requireDatabase, requireSessi
                    (SELECT MAX(dh.verified_at) FROM donor_donation_history dh
                     WHERE dh.donor_user_id = d.user_id
                       AND dh.verification_status = 'verified'),
-                   d.last_donation_date, '1000-01-01 00:00:00')
+                   '1000-01-01 00:00:00')
                  FROM donor_health_screenings hs
                  WHERE hs.donor_user_id = d.user_id
                  ORDER BY hs.submitted_at DESC, hs.screening_id DESC LIMIT 1) AS screening_after_donation,
@@ -6226,12 +6669,11 @@ app.post('/api/blood-bank/health-screenings/:screeningId/review', requireDatabas
 
 app.get('/api/blood-bank/donors/eligibility', requireDatabase, requireSession, requireBloodBankStaff, async (req, res) => {
   try {
+    await refreshDonorEligibilityStatuses();
     const [donors] = await db.execute(
       `SELECT d.user_id AS donor_user_id, u.full_name, d.blood_group,
-              DATE_FORMAT(d.last_donation_date, '%Y-%m-%d') AS last_donation_date,
-              DATE_FORMAT(COALESCE(d.next_eligible_date,
-                DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)),
-                '%Y-%m-%d') AS next_eligible_date,
+              DATE_FORMAT(${DONOR_EFFECTIVE_LAST_DONATION_SQL}, '%Y-%m-%d') AS last_donation_date,
+              DATE_FORMAT(${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL}, '%Y-%m-%d') AS next_eligible_date,
               (SELECT er.decision FROM donor_eligibility_reviews er
                WHERE er.donor_user_id = d.user_id
                ORDER BY er.reviewed_at DESC, er.review_id DESC LIMIT 1) AS latest_decision
@@ -6244,10 +6686,12 @@ app.get('/api/blood-bank/donors/eligibility', requireDatabase, requireSession, r
        )
        WHERE hs.review_status = 'Cleared'
          AND hs.health_data_consent_at IS NOT NULL
+         AND (${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL} IS NULL
+           OR ${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL} <= UTC_DATE())
          AND hs.submitted_at >= COALESCE(
            (SELECT MAX(dh.verified_at) FROM donor_donation_history dh
             WHERE dh.donor_user_id = d.user_id AND dh.verification_status = 'verified'),
-           d.last_donation_date, '1000-01-01 00:00:00'
+           '1000-01-01 00:00:00'
          )
          AND NOT EXISTS (
            SELECT 1 FROM donor_eligibility_reviews current_review
@@ -6257,7 +6701,7 @@ app.get('/api/blood-bank/donors/eligibility', requireDatabase, requireSession, r
              AND current_review.reviewed_at >= COALESCE(
                (SELECT MAX(dh.verified_at) FROM donor_donation_history dh
                 WHERE dh.donor_user_id = d.user_id AND dh.verification_status = 'verified'),
-               d.last_donation_date, '1000-01-01 00:00:00'
+               '1000-01-01 00:00:00'
              )
              AND NOT EXISTS (
                SELECT 1 FROM donor_eligibility_reviews newer_review
@@ -6302,12 +6746,15 @@ app.post('/api/blood-bank/donors/:donorId/eligibility', requireDatabase, require
         return res.status(409).json({ message: 'The donor must have a current screening reviewed by staff before an eligibility decision.' });
       }
       const [[donor]] = await connection.execute(
-        `SELECT d.user_id,
-                COALESCE(d.next_eligible_date,
-                  DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)) AS next_eligible_date,
-                COALESCE((SELECT MAX(dh.verified_at) FROM donor_donation_history dh
-                          WHERE dh.donor_user_id = d.user_id AND dh.verification_status = 'verified'),
-                         d.last_donation_date) AS latest_donation_recorded
+        `SELECT d.user_id, d.has_donated_before,
+                ${DONOR_REPORTED_LAST_DONATION_SQL} AS last_donation_date,
+                ${DONOR_REPORTED_NEXT_ELIGIBLE_SQL} AS next_eligible_date,
+                ${DONOR_REPORTED_NEXT_ELIGIBLE_SQL} > UTC_DATE() AS waiting_period_active,
+                EXISTS (
+                  SELECT 1 FROM donor_reported_donations pending_report
+                  WHERE pending_report.donor_user_id = d.user_id
+                    AND pending_report.report_status = 'pending'
+                ) AS has_pending_donation_report
          FROM donors d JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'
          WHERE d.user_id = ? FOR UPDATE`,
         [donorId]
@@ -6316,15 +6763,32 @@ app.post('/api/blood-bank/donors/:donorId/eligibility', requireDatabase, require
         await connection.rollback();
         return res.status(404).json({ message: 'Donor profile was not found.' });
       }
-      if (donor.latest_donation_recorded &&
-          new Date(screening.submitted_at).getTime() < new Date(donor.latest_donation_recorded).getTime()) {
+      const hasNeverDonated = donor.has_donated_before !== null &&
+        Number(donor.has_donated_before) === 0;
+      if (donor.waiting_period_active || donor.has_pending_donation_report ||
+          (!donor.last_donation_date && !hasNeverDonated)) {
+        await connection.rollback();
+        return res.status(409).json({
+          message: 'The waiting period must be complete and donation history must be verified before eligibility review.'
+        });
+      }
+      const [[latestDonation]] = await connection.execute(
+        `SELECT GREATEST(
+                  COALESCE((SELECT MAX(history.verified_at)
+                            FROM donor_donation_history history
+                            WHERE history.donor_user_id = d.user_id
+                              AND history.verification_status = 'verified'),
+                           '1000-01-01 00:00:00'),
+                  COALESCE(${DONOR_EFFECTIVE_LAST_DONATION_SQL},
+                           '1000-01-01 00:00:00')
+                ) AS screening_since
+         FROM donors d WHERE d.user_id = ?`,
+        [donorId]
+      );
+      if (new Date(screening.submitted_at).getTime() <
+          new Date(latestDonation.screening_since).getTime()) {
         await connection.rollback();
         return res.status(409).json({ message: 'A new health screening submitted after the most recent verified donation is required.' });
-      }
-      if (decision === 'eligible' && donor.next_eligible_date &&
-          new Date(donor.next_eligible_date).toISOString().slice(0, 10) > new Date().toISOString().slice(0, 10)) {
-        await connection.rollback();
-        return res.status(409).json({ message: 'The configured donation interval has not ended; eligibility cannot yet be approved.' });
       }
       await connection.execute(
         `INSERT INTO donor_eligibility_reviews
@@ -6332,6 +6796,7 @@ app.post('/api/blood-bank/donors/:donorId/eligibility', requireDatabase, require
          VALUES (?, ?, ?, UTC_TIMESTAMP(), ?)`,
         [donorId, decision, req.user.user_id, notes || null]
       );
+      await refreshDonorEligibilityStatuses(connection, donorId);
       await connection.commit();
       res.json({ message: `Eligibility review recorded as ${decision}. Final decisions remain the responsibility of qualified medical staff.` });
     } catch (error) {
@@ -6907,6 +7372,7 @@ app.get('/api/donors/search', requireDatabase, requireSession, rateLimit(30, 60 
   }
 
   try {
+    await refreshDonorEligibilityStatuses();
     const stateFilter = state ? `AND ${normalizedLocationSql(DONOR_STATE_SQL)} = LOWER(?)` : '';
     const dateAvailabilityFilter = requiredDate
       ? `(
@@ -6934,7 +7400,7 @@ app.get('/api/donors/search', requireDatabase, requireSession, rateLimit(30, 60 
               d.blood_group, ${DONOR_CITY_SQL} AS city, ${DONOR_STATE_SQL} AS state,
               d.last_confirmed_at IS NOT NULL AS has_confirmation,
               1 AS confirmation_current,
-              (${DONOR_ELIGIBILITY_SQL}) AS eligible_for_matching,
+              (${DONOR_MATCHING_ELIGIBILITY_SQL}) AS eligible_for_matching,
               d.public_contact_consent = 1 AS contact_consent,
               d.emergency_response_consent = 1 AS emergency_matching_enabled,
               CASE WHEN COALESCE(d.availability_mode, 'general') = 'selected_dates'
@@ -6949,7 +7415,7 @@ app.get('/api/donors/search', requireDatabase, requireSession, rateLimit(30, 60 
        WHERE d.available = 1
          AND d.public_contact_consent = 1
          AND d.last_confirmed_at IS NOT NULL
-         AND ${DONOR_ELIGIBILITY_SQL}
+         AND ${DONOR_MATCHING_ELIGIBILITY_SQL}
          AND d.blood_group IN (${getCompatibleDonorBloodGroups(bloodGroup).map(() => '?').join(', ')})
          AND ${normalizedLocationSql(DONOR_CITY_SQL)} = LOWER(?)
          ${stateFilter}
@@ -6987,22 +7453,18 @@ app.get('/api/donors/search', requireDatabase, requireSession, rateLimit(30, 60 
                   COALESCE(SUM(d.public_contact_consent = 1), 0) AS search_consent,
                   COALESCE(SUM(d.public_identity_consent = 1), 0) AS identity_display_consent,
                   COALESCE(SUM(
-                    COALESCE(d.next_eligible_date,
-                      DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)) IS NULL
-                    OR COALESCE(d.next_eligible_date,
-                      DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)) <= UTC_DATE()
+                    ${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL} IS NULL
+                    OR ${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL} <= UTC_DATE()
                   ), 0) AS cooldown_clear,
-                  COALESCE(SUM(${DONOR_ELIGIBILITY_SQL}), 0) AS medically_eligible,
+                  COALESCE(SUM(${DONOR_MATCHING_ELIGIBILITY_SQL}), 0) AS medically_eligible,
                   COALESCE(SUM(${dateAvailabilityFilter}), 0) AS requested_schedule_matches,
                   COALESCE(SUM(
                     d.available = 1
                     AND d.last_confirmed_at IS NOT NULL
                     AND d.public_contact_consent = 1
                     AND (
-                      COALESCE(d.next_eligible_date,
-                        DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)) IS NULL
-                      OR COALESCE(d.next_eligible_date,
-                        DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)) <= UTC_DATE()
+                      ${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL} IS NULL
+                      OR ${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL} <= UTC_DATE()
                     )
                     AND (${dateAvailabilityFilter})
                   ), 0) AS confirmed_searchable_cooldown_matches
@@ -7084,6 +7546,7 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
   }
 
   try {
+    await refreshDonorEligibilityStatuses();
     const compatibleBloodGroups = getCompatibleDonorBloodGroups(bloodGroup);
     const filters = [
       'd.available = 1',
@@ -7120,7 +7583,8 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
     filters.push(`d.blood_group IN (${compatibleBloodGroups.map(() => '?').join(', ')})`);
     values.push(...compatibleBloodGroups);
     const [donors] = await db.execute(
-      `SELECT CASE WHEN d.public_identity_consent = 1
+      `SELECT CAST(d.user_id AS CHAR) AS donor_user_id,
+              CASE WHEN d.public_identity_consent = 1
                 THEN ${DONOR_NAME_SQL}
                 ELSE NULL END AS name,
               CASE WHEN d.public_identity_consent = 1 THEN 1 ELSE 0 END AS identity_consent,
@@ -7135,11 +7599,11 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
                 ELSE NULL END AS place,
               CASE WHEN d.available = 1 AND d.availability_status = 'available'
                 THEN 'Available' ELSE 'Not Available' END AS availability_status,
-              CASE WHEN ${DONOR_ELIGIBILITY_SQL}
+              CASE WHEN ${DONOR_MATCHING_ELIGIBILITY_SQL}
                 THEN 'Medical Clearance Approved'
                 ELSE 'Medical Clearance Pending'
               END AS medical_clearance_status,
-              CASE WHEN ${DONOR_ELIGIBILITY_SQL}
+              CASE WHEN ${DONOR_MATCHING_ELIGIBILITY_SQL}
                 THEN 'Available — Medical Clearance Approved'
                 ELSE 'Available — Medical Clearance Pending'
               END AS patient_availability_status,
@@ -7168,12 +7632,10 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
                 COALESCE(SUM(d.last_confirmed_at IS NOT NULL), 0) AS confirmed,
                 COALESCE(SUM(d.public_contact_consent = 1), 0) AS search_consent,
                 COALESCE(SUM(
-                  COALESCE(d.next_eligible_date,
-                    DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)) IS NULL
-                  OR COALESCE(d.next_eligible_date,
-                    DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)) <= UTC_DATE()
+                  ${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL} IS NULL
+                  OR ${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL} <= UTC_DATE()
                 ), 0) AS cooldown_clear,
-                COALESCE(SUM(${DONOR_ELIGIBILITY_SQL}), 0) AS medically_eligible,
+                COALESCE(SUM(${DONOR_MATCHING_ELIGIBILITY_SQL}), 0) AS medically_eligible,
                 COALESCE(SUM(
                   (COALESCE(d.availability_mode, 'general') = 'general'
                     AND COALESCE(d.availability_starts_at, d.last_confirmed_at) <= UTC_TIMESTAMP()
@@ -7191,10 +7653,8 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
                   AND d.last_confirmed_at IS NOT NULL
                   AND d.public_contact_consent = 1
                   AND (
-                    COALESCE(d.next_eligible_date,
-                      DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)) IS NULL
-                    OR COALESCE(d.next_eligible_date,
-                      DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)) <= UTC_DATE()
+                    ${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL} IS NULL
+                    OR ${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL} <= UTC_DATE()
                   )
                   AND (
                     (COALESCE(d.availability_mode, 'general') = 'general'

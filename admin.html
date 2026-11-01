@@ -64,6 +64,9 @@
     .availability-badge { width: fit-content; min-width: 94px; padding: 4px 9px; border-radius: 999px; font-weight: 750; text-align: center; }
     .availability-badge.available { background: #e7f5ec; color: #176b38; }
     .availability-badge.not-available { background: #fdebed; color: #a51f32; }
+    .locked-donor, .locked-status { color: #a51f32; font-weight: 800; }
+    .review-required { color: #75520a; font-weight: 750; }
+    .eligible-status { color: #176b38; font-weight: 750; }
     .availability-dates { min-width: 190px; white-space: pre-line; }
     .availability-actions { min-width: 185px; }
     .availability-actions button { min-height: 34px; margin: 0 6px 6px 0; padding: 5px 9px; font-size: 11px; }
@@ -75,9 +78,9 @@
 <body data-notification-role="admin">
   <header>
     <div class="nav">
+      <button class="site-nav-toggle" data-site-nav-toggle type="button" aria-expanded="false" aria-label="Open navigation">☰</button>
       <a class="brand" href="/">Life<span>Drop</span> Admin</a>
       <nav class="site-nav-links" data-site-nav aria-label="Main navigation"></nav>
-      <button class="site-nav-toggle" data-site-nav-toggle type="button" aria-expanded="false" aria-label="Open navigation">Menu</button>
       <a class="muted" href="/">Back to website</a>
     </div>
   </header>
@@ -119,23 +122,27 @@
         <article class="stat"><span>Patient requests</span><strong id="requestCount">—</strong></article>
       </div>
       <section class="panel data-panel" id="donorManagement" aria-labelledby="donorManagementTitle">
-        <div class="data-heading"><h2 id="donorManagementTitle">Donor Management</h2><p class="muted">Availability reflects the donor’s confirmation and current availability window. Search consent and medical eligibility are shown separately and do not change the availability status.</p></div>
+        <div class="data-heading"><h2 id="donorManagementTitle">Donor Management</h2><p class="muted">🔒 LOCKED marks donors within the three-month waiting period. The last donation date and next review date are shown separately; passing the wait does not grant medical eligibility or availability.</p></div>
         <div class="data-tools">
           <div class="filter-field"><label for="donorSearch">Search donors</label><input id="donorSearch" type="search" placeholder="Name, username, phone, city…"></div>
           <div class="filter-field"><label for="donorCityFilter">City</label><input id="donorCityFilter" type="search" placeholder="All cities"></div>
           <div class="filter-field"><label for="donorBloodFilter">Blood group</label><select id="donorBloodFilter"><option value="">All blood groups</option><option>A+</option><option>A-</option><option>B+</option><option>B-</option><option>AB+</option><option>AB-</option><option>O+</option><option>O-</option></select></div>
           <div class="filter-field"><label for="donorAvailabilityFilter">Availability</label><select id="donorAvailabilityFilter"><option value="">All donors</option><option value="available">Available</option><option value="not_available">Not Available</option></select></div>
-          <div class="filter-field"><label for="donorEligibilityFilter">Eligibility</label><select id="donorEligibilityFilter"><option value="">All statuses</option><option value="eligible">Eligible</option><option value="in_cooldown">In cooldown</option><option value="awaiting_review">Awaiting review</option></select></div>
+          <div class="filter-field"><label for="donorEligibilityFilter">Eligibility</label><select id="donorEligibilityFilter"><option value="">All statuses</option><option value="eligible">Eligible</option><option value="locked_waiting_period">Locked — waiting period</option><option value="review_required">Review required</option></select></div>
           <span class="record-count" id="donorResultCount" aria-live="polite"></span>
         </div>
         <p class="status-line" id="donorAvailabilityAdminMessage" aria-live="polite"></p>
-        <div class="table-scroll"><table><thead><tr><th>Name</th><th>Username</th><th>Phone</th><th>Blood group</th><th>City</th><th>Area</th><th>Availability</th><th>Availability window</th><th>Last confirmed</th><th>Email</th><th>Last donation</th><th>Next review date</th><th>Eligibility</th><th>Latest eligibility review</th><th>Registered</th><th>Saved availability dates</th><th>Admin availability review</th><th>Actions</th></tr></thead><tbody id="donorRows"><tr><td colspan="18">Loading donor records…</td></tr></tbody></table></div>
+        <div class="table-scroll"><table><thead><tr><th>Donor name</th><th>Username</th><th>Phone</th><th>Blood group</th><th>City</th><th>Area</th><th>Availability status</th><th>Availability window</th><th>Last confirmed</th><th>Email</th><th>Last blood donation date</th><th>Waiting-period end date</th><th>Account lock status</th><th>Eligibility status</th><th>Review status / result</th><th>Registered</th><th>Saved availability dates</th><th>Admin availability review</th><th>Actions</th></tr></thead><tbody id="donorRows"><tr><td colspan="19">Loading donor records…</td></tr></tbody></table></div>
+      </section>
+      <section class="panel data-panel" id="donorCooldownManagement" aria-labelledby="donorCooldownTitle">
+        <div class="data-heading"><h2 id="donorCooldownTitle">Donor Eligibility Portal — waiting period</h2><p class="muted">Donors remain visible here and in Admin while LOCKED during the three-calendar-month wait, then move to REVIEW REQUIRED. Review is still required before live matching.</p></div>
+        <div class="table-scroll"><table><thead><tr><th>Donor</th><th>Blood group</th><th>City</th><th>Area</th><th>Last blood donation</th><th>Next eligible date</th><th>Account status</th><th>Remaining</th></tr></thead><tbody id="donorCooldownRows"><tr><td colspan="8">Loading temporarily ineligible donors…</td></tr></table></div>
       </section>
       <section class="panel data-panel" id="donationManagement" aria-labelledby="donationManagementTitle">
-        <div class="data-heading"><h2 id="donationManagementTitle">Verified Donation History</h2><p class="muted">Recording a completed donation disables matching; it does not grant future eligibility.</p></div>
+        <div class="data-heading"><h2 id="donationManagementTitle">Record &amp; Review Blood Donations</h2><p class="muted">Enter the actual date a donor completed blood donation. Recording it starts the three-month lock and updates the next eligibility review date; it does not grant medical eligibility.</p></div>
         <form class="data-tools" id="donationForm">
           <div class="filter-field"><label for="donationDonor">Donor</label><select id="donationDonor" name="donor_id" required></select></div>
-          <div class="filter-field"><label for="donationDate">Completed donation date</label><input id="donationDate" name="donation_date" type="date" required></div>
+          <div class="filter-field"><label for="donationDate">Blood donated date (actual completion date)</label><input id="donationDate" name="donation_date" type="date" required></div>
           <div class="filter-field"><label for="donationNotes">Verification note</label><input id="donationNotes" name="notes" maxlength="500"></div>
           <button class="button" id="recordDonation" type="submit">Record and verify</button>
           <p class="message" id="donationMessage" aria-live="polite"></p>
@@ -183,13 +190,13 @@
           <div class="filter-field"><label for="patientSearch">Search patients</label><input id="patientSearch" type="search" placeholder="Name, username, phone, city…"></div>
           <div class="filter-field"><label for="patientBloodFilter">Required blood group</label><select id="patientBloodFilter"><option value="">All blood groups</option><option>A+</option><option>A-</option><option>B+</option><option>B-</option><option>AB+</option><option>AB-</option><option>O+</option><option>O-</option></select></div>
           <div class="filter-field"><label for="patientUrgencyFilter">Urgency</label><select id="patientUrgencyFilter"><option value="">All urgency levels</option><option>Urgent</option><option>Within 24 hours</option><option>Planned</option></select></div>
-          <div class="filter-field"><label for="patientStatusFilter">Request status</label><select id="patientStatusFilter"><option value="">All statuses</option><option>Pending</option><option>Pending Verification</option><option>Under Review</option><option>Confirmed</option><option>Not Confirmed</option><option>Fulfilled</option><option>Cancelled</option></select></div>
+          <div class="filter-field"><label for="patientStatusFilter">Request status</label><select id="patientStatusFilter"><option value="">All statuses</option><option>Pending</option><option>Pending Verification</option><option>Under Review</option><option>Confirmed</option><option>Not Confirmed</option><option>Donor Selected</option><option>Fulfilled</option><option>Cancelled</option></select></div>
           <span class="record-count" id="patientResultCount" aria-live="polite"></span>
         </div>
         <div class="table-scroll"><table><thead><tr><th>Name</th><th>Username</th><th>Phone</th><th>Required blood group</th><th>City</th><th>Area</th><th>Urgency</th><th>Request status</th><th>Email</th><th>Hospital / units</th><th>Registered</th></tr></thead><tbody id="patientRows"></tbody></table></div>
         <div class="data-heading"><h2>All patient and blood requests</h2><p class="muted">Includes legacy requests and later website requests. Request status is separate from donor response and blood receipt.</p></div>
         <p class="status-line" id="requestStatusAdminMessage" aria-live="polite"></p>
-        <div class="table-scroll"><table><thead><tr><th>Request type</th><th>Patient / contact</th><th>Age / gender</th><th>Blood group</th><th>Hospital</th><th>City / area</th><th>Contact phone</th><th>Units</th><th>Urgency / request status</th><th>Donor response status (separate)</th><th>Patient confirmation status</th><th>Requested</th><th>Needed by</th><th>Admin action</th></tr></thead><tbody id="requestRows"></tbody></table></div>
+        <div class="table-scroll"><table><thead><tr><th>Request type</th><th>Patient / contact</th><th>Age / gender</th><th>Blood group</th><th>Hospital</th><th>City / area</th><th>Contact phone</th><th>Units</th><th>Urgency / request status</th><th>Selected donor</th><th>Donor response status (separate)</th><th>Patient confirmation status</th><th>Requested</th><th>Needed by</th><th>Admin action</th></tr></thead><tbody id="requestRows"></tbody></table></div>
       </section>
     </section>
   </main>

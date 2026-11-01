@@ -45,6 +45,13 @@ function getEligibilityPortalStatus({
   return "medical_review_required";
 }
 
+function getDonorEligibilityStatus({ nextReviewDate, today, eligible }) {
+  if (isValidDateOnly(nextReviewDate) && isValidDateOnly(today) && nextReviewDate > today) {
+    return "locked_waiting_period";
+  }
+  return eligible === true ? "eligible" : "review_required";
+}
+
 function canRequestEligibilityReview({
   today,
   nextReviewDate,
@@ -78,6 +85,7 @@ function isMatchingEligibilityConfirmed({
 
 module.exports = {
   canRequestEligibilityReview,
+  getDonorEligibilityStatus,
   getDaysBetweenDates,
   getEligibilityPortalStatus,
   getRecoveryProgress,

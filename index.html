@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#c6283d">
   <meta name="description" content="LifeDrop connects communities to blood donation information, emergency request guidance, and donation camps.">
   <title>LifeDrop — Every drop counts</title>
+  <link rel="stylesheet" href="/portal-nav.css">
   <style>
     :root {
       color-scheme: light;
@@ -36,10 +37,7 @@
     .brand-mark { display: grid; place-items: center; width: 38px; height: 38px; color: white; background: var(--red); border-radius: 13px 13px 13px 5px; }
     .brand-mark svg { width: 23px; height: 23px; }
     .brand span span { color: var(--red); }
-    .nav-links { display: flex; align-items: center; gap: 26px; color: #575d67; font-size: 13px; font-weight: 650; }
-    .nav-links a:hover { color: var(--red); }
     .nav-actions { display: flex; align-items: center; gap: 10px; }
-    .menu-toggle { display: none; border: 0; background: transparent; padding: 8px; font-size: 22px; }
     .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0 17px; border: 1px solid transparent; border-radius: 11px; font-size: 13px; font-weight: 750; transition: .18s ease; }
     .btn:hover { transform: translateY(-1px); }
     .btn-primary { background: var(--red); color: white; box-shadow: 0 5px 14px rgba(198,40,61,.18); }
@@ -180,10 +178,6 @@
     .toast.show { opacity: 1; transform: translateY(0); }
     :focus-visible { outline: 3px solid rgba(198,40,61,.45); outline-offset: 3px; }
     @media (max-width: 900px) {
-      .nav-links { display: none; position: absolute; top: 75px; left: 0; right: 0; padding: 16px 22px 20px; background: white; border-bottom: 1px solid var(--line); flex-direction: column; align-items: stretch; }
-      .nav-links.open { display: flex; }
-      .nav-links a { padding: 8px 0; }
-      .menu-toggle { display: block; }
       .hero-grid { gap: 15px; }
       .quick-grid { grid-template-columns: repeat(2, 1fr); }
       .search-area { grid-template-columns: repeat(2, 1fr); }
@@ -193,9 +187,6 @@
     @media (max-width: 680px) {
       .shell { width: min(100% - 32px, 520px); }
       .nav { height: 66px; }
-      .nav-links { display: none; position: absolute; top: 65px; left: 0; right: 0; padding: 16px 22px 20px; background: white; border-bottom: 1px solid var(--line); flex-direction: column; align-items: stretch; }
-      .nav-links.open { display: flex; }
-      .nav-links a { padding: 8px 0; }
       .nav-actions .btn-outline { display: none; }
       .hero { padding: 51px 0 35px; }
       .hero-grid { grid-template-columns: 1fr; }
@@ -232,17 +223,15 @@
 <body>
   <header>
     <div class="shell nav">
+      <button class="site-nav-toggle" data-site-nav-toggle type="button" aria-expanded="false" aria-label="Open navigation">☰</button>
       <a class="brand" href="#home" aria-label="LifeDrop home">
         <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M12 2.8S5.5 10 5.5 14.8a6.5 6.5 0 0 0 13 0C18.5 10 12 2.8 12 2.8Z" fill="currentColor"/><path d="M9 15.2a3 3 0 0 0 3 3" stroke="#c6283d" stroke-width="1.6" stroke-linecap="round"/></svg></span>
         <span>Life<span>Drop</span></span>
       </a>
-      <nav class="nav-links" id="navLinks" aria-label="Main navigation">
-        <a href="#home">Home</a><a href="/donor-dashboard.html">Donor Portal</a><a href="/donor-eligibility.html">Donor Eligibility</a><a href="/blood-bank-portal.html">Blood Bank Portal</a><a href="/patient-dashboard.html">Patient Portal</a><a href="/patient-dashboard.html">Live Donor Search</a><a href="/patient-dashboard.html?open=request">Emergency Blood Request</a><a href="/admin">Admin Portal</a><a href="/login">Login / Register</a>
-      </nav>
+      <nav class="site-nav-links" data-site-nav aria-label="Main navigation"></nav>
       <div class="nav-actions">
         <button class="btn btn-outline btn-small" type="button" data-open="requestDialog">Emergency request</button>
         <button class="btn btn-primary btn-small" type="button" data-open="registerDialog">Register <span aria-hidden="true">↗</span></button>
-        <button class="menu-toggle" id="menuToggle" type="button" aria-label="Open navigation" aria-expanded="false">☰</button>
       </div>
     </div>
   </header>
@@ -307,7 +296,7 @@
     <section id="stocks">
       <div class="shell">
         <div class="section-head"><div><p class="section-kicker">Reported blood stocks</p><h2>Check a hospital's blood stock</h2><p class="section-desc">Choose a location and hospital or blood centre to see its reported units by blood group, plus any contact details provided by the stock service.</p></div></div>
-        <div class="panel">
+        <div class="panel" id="blood-bank-directory">
           <form class="stock-search" id="hospitalSearchForm">
             <div class="field"><label for="hospitalState">State</label><select id="hospitalState" name="state_code" required disabled><option value="">Loading states…</option></select></div>
             <div class="field"><label for="hospitalDistrict">District</label><select id="hospitalDistrict" name="district_id" disabled><option value="">All districts</option></select></div>
@@ -320,7 +309,7 @@
           <div class="notice" role="note" style="margin-top:20px"><div><strong>Important:</strong> Stock figures are reports from blood centres, not a reservation or guarantee. Verify availability directly with the centre before travelling. For emergencies in India, contact the patient's hospital and call <a href="tel:112"><strong>112</strong></a>.</div></div>
         </div>
         <div class="section-head" style="margin-top:28px"><div><p class="section-kicker">LifeDrop daily updates</p><h2>Search blood bank stock</h2><p class="section-desc">Stock is entered by authorized staff. Only fresh, verified quantities are shown as current; older records are marked Outdated and unverified reports remain unconfirmed. Availability is not a reservation.</p></div></div>
-        <div class="panel">
+        <div class="panel" id="daily-stock">
           <form id="dailyStockSearchForm" class="daily-stock-grid">
             <div class="field"><label for="dailyStockState">State</label><input id="dailyStockState" name="state" maxlength="80" autocomplete="address-level1"></div>
             <div class="field"><label for="dailyStockDistrict">District</label><input id="dailyStockDistrict" name="district" maxlength="80"></div>
@@ -417,7 +406,12 @@
               <div class="field"><label for="registrationUrgency">Urgency</label><select id="registrationUrgency" name="urgency" disabled><option value="">Select urgency</option><option>Urgent</option><option>Within 24 hours</option><option>Planned</option></select></div>
             </div>
           </div>
-          <div class="field" id="lastDonationField" hidden><label for="lastDonation">Last donation date <span class="form-hint">(optional)</span></label><input id="lastDonation" name="lastDonation" type="date"></div>
+          <fieldset class="field span-2" id="donorDonationHistoryField" hidden>
+            <legend>Have you donated blood before?</legend>
+            <label class="check-field"><input type="radio" name="donationHistory" value="donated"><span>Yes</span></label>
+            <div class="field" id="lastDonationField" hidden><label for="lastDonation">Date of your most recent donation</label><input id="lastDonation" name="lastDonation" type="date"></div>
+            <label class="check-field"><input type="radio" name="donationHistory" value="never"><span>No, I have never donated blood.</span></label>
+          </fieldset>
           <p class="form-hint span-2" id="donorInterestField" hidden>Registration does not confirm availability. After creating your account, use the Donor Portal to explicitly choose Available or Not Available.</p>
           <label class="check-field span-2" id="publicContactField" hidden><input name="publicContactConsent" type="checkbox"><span>I explicitly agree to showing my confirmed blood group and registered city/state in patient donor search. To show my registered name and saved area, I must also opt in from My Donation Availability after registration. Location is from my profile, not live GPS; my phone and email are not shown in search.</span></label>
           <label class="check-field span-2"><input name="consent" type="checkbox" required><span>I consent to creating an account and storing these profile details in the configured MySQL database. Public donor search requires the separate opt-in above; contact sharing requires a separate consent for an individual request.</span></label>
@@ -459,6 +453,7 @@
     </div>
   </dialog>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/portal-nav.js" defer></script>
   <script src="app.js" defer></script>
 </body>
 </html>

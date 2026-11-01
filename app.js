@@ -405,14 +405,24 @@
       document.getElementById("lastDonation").max = new Date().toISOString().slice(0, 10);
       document.getElementById("neededAt").min = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
       const registrationRole = document.getElementById("registrationRole");
+      const registerForm = document.getElementById("registerForm");
+      const donorDonationHistoryField = document.getElementById("donorDonationHistoryField");
       const lastDonationField = document.getElementById("lastDonationField");
+      const lastDonationInput = document.getElementById("lastDonation");
       const donorInterestField = document.getElementById("donorInterestField");
       const publicContactField = document.getElementById("publicContactField");
       const patientRequestFields = document.getElementById("patientRequestFields");
       function updateRegistrationFields() {
         const isDonor = registrationRole.value === "donor";
         const isPatient = registrationRole.value === "patient";
-        lastDonationField.hidden = !isDonor;
+        const donationHistory = registerForm.elements.donationHistory;
+        Array.from(donationHistory).forEach(option => {
+          option.disabled = !isDonor;
+          option.required = isDonor;
+        });
+        donorDonationHistoryField.hidden = !isDonor;
+        lastDonationField.hidden = !isDonor || donationHistory.value !== "donated";
+        lastDonationInput.required = isDonor && donationHistory.value === "donated";
         donorInterestField.hidden = !isDonor;
         publicContactField.hidden = !isDonor;
         patientRequestFields.hidden = !isPatient;
@@ -421,8 +431,11 @@
           field.required = isPatient;
         });
         if (!isDonor) {
-          document.getElementById("lastDonation").value = "";
+          lastDonationInput.value = "";
+          Array.from(donationHistory).forEach(option => { option.checked = false; });
           publicContactField.querySelector("input").checked = false;
+        } else if (donationHistory.value !== "donated") {
+          lastDonationInput.value = "";
         }
         if (!isPatient) {
           document.getElementById("registrationHospital").value = "";
@@ -431,20 +444,12 @@
         }
       }
       registrationRole.addEventListener("change", updateRegistrationFields);
+      document.querySelectorAll('input[name="donationHistory"]').forEach(input => {
+        input.addEventListener("change", updateRegistrationFields);
+      });
       if (new URLSearchParams(window.location.search).has("register")) {
         document.getElementById("registerDialog").showModal();
       }
-      const menu = document.getElementById("navLinks");
-      document.getElementById("menuToggle").addEventListener("click", event => {
-        const expanded = menu.classList.toggle("open");
-        event.currentTarget.setAttribute("aria-expanded", String(expanded));
-      });
-      menu.addEventListener("click", event => {
-        if (event.target.closest("a")) {
-          menu.classList.remove("open");
-          document.getElementById("menuToggle").setAttribute("aria-expanded", "false");
-        }
-      });
       document.addEventListener("click", event => {
         const trigger = event.target.closest("[data-open]");
         if (trigger) {
@@ -504,7 +509,7 @@
           submitButton.disabled = false;
         }
       });
-      document.getElementById("registerForm").addEventListener("submit", async event => {
+      registerForm.addEventListener("submit", async event => {
         event.preventDefault();
         const form = event.currentTarget;
         if (!form.reportValidity()) return;
@@ -543,7 +548,10 @@
               city: String(data.get("city")).trim(),
               state: String(data.get("state")).trim(),
               place: String(data.get("place")).trim(),
-              last_donation_date: role === "donor" ? data.get("lastDonation") || null : null,
+              has_donated_before: role === "donor" ? data.get("donationHistory") === "donated" : null,
+              last_donation_date: role === "donor" && data.get("donationHistory") === "donated"
+                ? data.get("lastDonation")
+                : null,
               public_contact_consent: role === "donor" && data.has("publicContactConsent"),
               hospital_name: role === "patient" ? String(data.get("hospital_name")).trim() : null,
               units_required: role === "patient" ? Number(data.get("units_required")) : null,

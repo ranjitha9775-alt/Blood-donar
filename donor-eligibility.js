@@ -2,12 +2,16 @@
   "use strict";
 
   const statusLabels = {
-    eligible_for_review: "Eligible for Review",
-    recovery_period_in_progress: "Recovery Period in Progress",
-    awaiting_eligibility_review: "Awaiting Eligibility Review",
-    eligibility_confirmed: "Eligibility Confirmed",
-    temporarily_ineligible: "Temporarily Ineligible",
-    medical_review_required: "Medical Review Required"
+    locked_waiting_period: "🔒 LOCKED — WAITING PERIOD",
+    review_required: "REVIEW REQUIRED",
+    available_for_review: "REVIEW REQUIRED",
+    eligible: "ELIGIBLE",
+    eligible_for_review: "REVIEW REQUIRED",
+    recovery_period_in_progress: "WAITING PERIOD",
+    awaiting_eligibility_review: "REVIEW REQUIRED",
+    eligibility_confirmed: "ELIGIBLE",
+    temporarily_ineligible: "REVIEW REQUIRED",
+    medical_review_required: "REVIEW REQUIRED"
   };
 
   async function requestJson(url, options = {}) {
@@ -25,7 +29,25 @@
   function formatDate(value) {
     if (!value) return "Not recorded";
     const date = new Date(`${value}T00:00:00Z`);
-    return Number.isNaN(date.getTime()) ? "Not recorded" : date.toLocaleDateString();
+    return Number.isNaN(date.getTime())
+      ? "Not recorded"
+      : date.toLocaleDateString("en-GB", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        timeZone: "UTC"
+      });
+  }
+
+  function toDatabaseDate(value) {
+    const match = /^(\d{2})-(\d{2})-(\d{4})$/.exec(value.trim());
+    if (!match) return null;
+    const [, day, month, year] = match;
+    const isoDate = `${year}-${month}-${day}`;
+    const date = new Date(`${isoDate}T00:00:00Z`);
+    return Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== isoDate
+      ? null
+      : isoDate;
   }
 
   function addHistoryRow(container, donation) {
@@ -41,11 +63,16 @@
       const data = await requestJson("/api/donor/eligibility-portal");
       const summary = data.summary;
       const statusElement = document.getElementById("eligibilityStatus");
-      statusElement.textContent = statusLabels[summary.status] || "Medical Review Required";
-      statusElement.classList.toggle("positive", summary.status === "eligibility_confirmed");
+      statusElement.textContent =
+        statusLabels[summary.eligibility_status] || statusLabels[summary.status] || "REVIEW REQUIRED";
+      statusElement.classList.toggle("positive", summary.eligibility_status === "eligible");
       document.getElementById("donorName").textContent = summary.donor_name || "Not provided";
       document.getElementById("donorBloodGroup").textContent = summary.blood_group || "Not recorded";
-      document.getElementById("lastDonationDate").textContent = formatDate(summary.last_donation_date);
+      document.getElementById("donorCity").textContent = summary.city || "Not recorded";
+      document.getElementById("donorArea").textContent = summary.area || "Not recorded";
+      document.getElementById("lastDonationDate").textContent = summary.last_donation_date
+        ? formatDate(summary.last_donation_date)
+        : summary.has_donated_before === false ? "Never donated" : "Not provided";
       document.getElementById("daysSinceDonation").textContent =
         summary.days_since_last_donation === null ? "—" : String(summary.days_since_last_donation);
       document.getElementById("nextReviewDate").textContent = formatDate(summary.next_review_date);
@@ -55,14 +82,30 @@
           : `${summary.remaining_waiting_days} day(s)`;
       document.getElementById("healthScreeningStatus").textContent =
         summary.latest_screening_status || "Not submitted";
+      const donationDateInput = document.getElementById("donationDateInput");
+      if (document.activeElement !== donationDateInput) {
+        donationDateInput.value = summary.pending_donation_date
+          ? formatDate(summary.pending_donation_date)
+          : "";
+      }
+      document.getElementById("donationDateMessage").textContent =
+        summary.has_pending_donation_report
+          ? "Your reported date is awaiting authorized verification. Live availability remains restricted until review."
+          : "";
       document.getElementById("eligibilityReason").textContent =
-        summary.eligibility_reason || "A qualified staff review is required.";
+        summary.account_status === "LOCKED"
+          ? `LOCKED — the waiting period ends on ${formatDate(summary.eligible_for_review_at)}. ${summary.remaining_waiting_days} day(s) remaining.`
+          : summary.account_status === "REVIEW REQUIRED"
+            ? summary.has_pending_donation_report
+              ? "The waiting period has ended. Your reported donation date is awaiting staff verification; eligibility review can proceed once it is verified."
+              : "The waiting period has ended. Request eligibility review; this does not mean you are medically eligible."
+            : summary.eligibility_reason || "A qualified staff review is required.";
       document.getElementById("matchingStatus").textContent =
         summary.can_appear_in_live_matching ? "Can appear if availability is current" : "Not currently matchable";
       document.getElementById("recoveryLabel").textContent =
         summary.recovery_period_days === null
-          ? `Recovery tracker · ${summary.eligibility_interval_months}-month configured review interval`
-          : `${summary.recovery_progress_percent}% of the configured ${summary.eligibility_interval_months}-month review interval elapsed`;
+          ? "Recovery tracker · three-calendar-month waiting period"
+          : `${summary.recovery_progress_percent}% of the three-calendar-month waiting period elapsed`;
       const progress = Math.max(0, Math.min(100, summary.recovery_progress_percent || 0));
       document.getElementById("recoveryProgress").style.width = `${progress}%`;
       const progressbar = document.querySelector('[role="progressbar"]');
@@ -74,6 +117,13 @@
         history.textContent = "No verified donation dates are recorded.";
       } else {
         data.donations.forEach(donation => addHistoryRow(history, donation));
+      }
+      if (summary.has_pending_donation_report) {
+        addHistoryRow(history, {
+          donation_date: summary.pending_donation_date,
+          next_review_date: summary.next_review_date,
+          verification_status: "Awaiting authorized verification"
+        });
       }
 
       const review = data.review;
@@ -120,6 +170,36 @@
     }
   }
 
+  document.getElementById("donationDateForm").addEventListener("submit", async event => {
+    event.preventDefault();
+    const input = document.getElementById("donationDateInput");
+    const button = document.getElementById("saveDonationDate");
+    const message = document.getElementById("donationDateMessage");
+    const donationDate = toDatabaseDate(input.value);
+    if (!donationDate) {
+      message.textContent = "Enter a valid date in DD-MM-YYYY format.";
+      input.focus();
+      return;
+    }
+    button.disabled = true;
+    message.textContent = "Saving donation date…";
+    try {
+      const result = await requestJson("/api/donor/donation-reports", {
+        method: "POST",
+        body: JSON.stringify({ donation_date: donationDate })
+      });
+      await loadPortal();
+      message.textContent = `${result.message} Next eligibility review date: ${formatDate(result.next_eligible_date)}.`;
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+
   if (window.LifeDropNotifications) window.LifeDropNotifications.start();
   loadPortal();
+  window.setInterval(() => {
+    if (!document.hidden) loadPortal();
+  }, 60000);
 })();

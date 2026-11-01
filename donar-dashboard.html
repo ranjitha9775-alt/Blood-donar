@@ -66,9 +66,9 @@
 <body data-notification-role="donor">
   <header>
     <div class="nav">
+      <button class="site-nav-toggle" data-site-nav-toggle type="button" aria-expanded="false" aria-label="Open navigation">☰</button>
       <a class="brand" href="/">Life<span>Drop</span> Donor</a>
       <nav class="site-nav-links" data-site-nav aria-label="Main navigation"></nav>
-      <button class="site-nav-toggle" data-site-nav-toggle type="button" aria-expanded="false" aria-label="Open navigation">Menu</button>
       <a class="availability-nav-link" href="#availabilityCard">Confirm availability</a>
       <button id="logout-button" type="button" hidden>Log out</button>
     </div>
@@ -85,7 +85,7 @@
       <p class="muted" id="donationEligibilitySummary" aria-live="polite">Loading eligibility status…</p>
       <a class="button-secondary" href="/donor-eligibility.html">Donor Eligibility Portal</a>
       <div id="donationHistoryRows" aria-live="polite"></div>
-      <p class="safety">The initial interval is configurable and is not a medical eligibility decision. A qualified medical professional must confirm eligibility before matching resumes.</p>
+      <p class="safety">The three-calendar-month waiting period is not a medical eligibility decision. A qualified medical professional must confirm eligibility before matching resumes.</p>
     </section>
 
     <section class="card" id="profileLocationCard" aria-labelledby="profileLocationTitle" hidden>
@@ -107,6 +107,7 @@
       <p class="muted">Your status is saved in LifeDrop. Each Available confirmation remains current for 42 hours; select Available again to renew it. Availability is not medical clearance, and patients see you only when you have also opted in to search sharing.</p>
       <div class="status-panel">
         <div><strong>Current availability</strong><br><span class="status-label" id="availabilityStatus">Loading…</span><p class="availability-current" id="availabilityCurrentMessage" aria-live="polite">Checking your saved status…</p></div>
+        <div><strong>Eligibility status</strong><br><span class="status-label" id="donorEligibilityStatus">Loading…</span></div>
         <div><strong>Last confirmed</strong><br><time class="muted" id="lastConfirmedAt">Not confirmed yet</time></div>
       </div>
       <div class="availability-controls">

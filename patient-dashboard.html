@@ -52,9 +52,9 @@
 <body data-notification-role="patient">
   <header>
     <div class="nav">
+      <button class="site-nav-toggle" data-site-nav-toggle type="button" aria-expanded="false" aria-label="Open navigation">☰</button>
       <a class="brand" href="/">Life<span>Drop</span> Patient</a>
       <nav class="site-nav-links" data-site-nav aria-label="Main navigation"></nav>
-      <button class="site-nav-toggle" data-site-nav-toggle type="button" aria-expanded="false" aria-label="Open navigation">Menu</button>
       <button id="logout-button" type="button" hidden>Log out</button>
     </div>
   </header>
@@ -98,10 +98,11 @@
     </section>
     <section class="card" id="patientRequestCard" aria-labelledby="patientRequestTitle" hidden>
       <h2 id="patientRequestTitle">Send emergency request</h2>
-      <p class="muted">This form is available only when Live Donor Availability finds no matching available donors. Urgent requests create in-app notifications for donors who explicitly opted into emergency matching. No SMS or email is sent. Donor availability is not medical clearance.</p>
+      <p class="muted">Submit an emergency request to confirm a matching donor for coordination. Urgent requests create in-app notifications for donors who explicitly opted into emergency matching. No SMS or email is sent. Donor availability is not medical clearance.</p>
       <form id="patientEmergencyRequestForm">
         <input id="requestBlood" name="blood" type="hidden">
         <input id="targetDonorUserId" name="target_donor_user_id" type="hidden">
+        <input id="allowAvailableDonorSelection" type="hidden" value="false">
         <input id="contactTargetState" type="hidden">
         <p class="muted" id="contactTargetSummary" hidden></p>
         <div class="request-grid">

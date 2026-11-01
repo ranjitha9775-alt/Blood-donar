@@ -19,6 +19,21 @@ test("preserves valid days across leap years", () => {
   assert.equal(addCalendarMonths("2024-05-15", 3), "2024-08-15");
 });
 
+test("uses three calendar months and starts review on the next eligible date", () => {
+  const nextEligibleDate = addCalendarMonths("2026-11-30", 3);
+  assert.equal(nextEligibleDate, "2027-02-28");
+  assert.equal(getDonationEligibilityStatus(nextEligibleDate, "2027-02-27"), "in_cooldown");
+  assert.equal(getDonationEligibilityStatus(nextEligibleDate, "2027-02-28"), "awaiting_review");
+});
+
+test("tracks the requested October donation through the exact January review date", () => {
+  const nextEligibleDate = addCalendarMonths("2026-10-12", 3);
+  assert.equal(nextEligibleDate, "2027-01-12");
+  assert.equal(getDonationEligibilityStatus(nextEligibleDate, "2026-11-01"), "in_cooldown");
+  assert.equal(getDonationEligibilityStatus(nextEligibleDate, "2027-01-11"), "in_cooldown");
+  assert.equal(getDonationEligibilityStatus(nextEligibleDate, "2027-01-12"), "awaiting_review");
+});
+
 test("validates date-only calendar values and rejects future donation dates", () => {
   assert.equal(isValidDateOnly("2024-02-29"), true);
   assert.equal(isValidDateOnly("2025-02-29"), false);
@@ -32,4 +47,8 @@ test("passing the interval date requires review rather than auto-certifying elig
   assert.equal(getDonationEligibilityStatus("2025-01-02", "2025-01-01"), "in_cooldown");
   assert.equal(getDonationEligibilityStatus("2025-01-01", "2025-01-01"), "awaiting_review");
   assert.equal(getDonationEligibilityStatus("invalid", "2025-01-01"), "unknown");
+});
+
+test("a missing donation date does not start a donation cooldown", () => {
+  assert.equal(getDonationEligibilityStatus(null, "2026-11-01"), "unknown");
 });

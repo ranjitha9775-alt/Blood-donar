@@ -8,6 +8,7 @@ let patientLiveAvailabilitySearchId = 0;
 let patientRequestSubmissionInProgress = false;
 let hasPatientDonorSearchRun = false;
 let hasPatientLiveAvailabilitySearchRun = false;
+let patientBloodRequests = [];
 
 async function requestJson(url, options = {}) {
   const response = await fetch(url, {
@@ -35,6 +36,19 @@ function formatDashboardDate(value) {
   return Number.isNaN(date.getTime()) ? "Not confirmed yet" : date.toLocaleString();
 }
 
+function formatEligibilityDate(value) {
+  if (!value) return "Not recorded";
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isNaN(date.getTime())
+    ? "Not recorded"
+    : date.toLocaleDateString("en-GB", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      timeZone: "UTC"
+    });
+}
+
 function makeTextElement(tag, text, className = "") {
   const element = document.createElement(tag);
   element.textContent = text;
@@ -46,6 +60,7 @@ function getPatientRequestStatusLabel(status) {
   const normalizedStatus = String(status || "").trim().toLowerCase();
   if (normalizedStatus === "confirmed") return "Request Confirmed by Administrator";
   if (normalizedStatus === "not confirmed") return "Request Not Confirmed by Administrator";
+  if (normalizedStatus === "donor selected") return "Donor Selected";
   if (["pending", "pending verification", "under review", "open"].includes(normalizedStatus)) {
     return "Pending Administrator Confirmation";
   }
@@ -65,6 +80,21 @@ async function loadDonorAvailability() {
     const displayedStatus = isAvailable ? "Available" : "Not Available";
     status.textContent = displayedStatus;
     status.className = `status-label ${isAvailable ? "available" : "not-available"}`;
+    const eligibilityStatus = document.getElementById("donorEligibilityStatus");
+    const eligibilityLabels = {
+      locked_waiting_period: "LOCKED — WAITING PERIOD",
+      review_required: "REVIEW REQUIRED",
+      eligible: "ELIGIBLE"
+    };
+    eligibilityStatus.textContent =
+      eligibilityLabels[data.eligibility_status] || "REVIEW REQUIRED";
+    eligibilityStatus.className = `status-label ${
+      data.eligibility_status === "eligible"
+        ? "available"
+        : data.eligibility_status === "locked_waiting_period"
+          ? "not-available"
+          : "needs-confirmation"
+    }`;
     status.dataset.reason = data.unavailability_reason || "";
     document.getElementById("lastConfirmedAt").textContent =
       formatDashboardDate(data.last_confirmed_at);
@@ -79,12 +109,12 @@ async function loadDonorAvailability() {
     document.getElementById("verifiedDonationDateMessage").hidden =
       !verifiedDonationDate || Boolean(pendingDonationReport);
     document.getElementById("verifiedDonationDateMessage").textContent =
-      verifiedDonationDate ? `Last verified donation: ${verifiedDonationDate}.` : "";
+      verifiedDonationDate ? `Last verified donation: ${formatEligibilityDate(verifiedDonationDate)}.` : "";
     document.getElementById("reportedDonationDateField").hidden =
       Boolean(verifiedDonationDate) || Boolean(pendingDonationReport);
     if (pendingDonationReport) {
       document.getElementById("unavailabilityMessage").textContent =
-        `Your reported donation date (${pendingDonationReport.donation_date}) is awaiting authorized verification.`;
+        `Your reported donation date (${formatEligibilityDate(pendingDonationReport.donation_date)}) is awaiting authorized verification.`;
     }
     document.getElementById("publicContactConsent").checked = data.public_contact_consent;
     document.getElementById("publicIdentityConsent").checked = data.public_identity_consent;
@@ -126,17 +156,19 @@ async function loadDonorDonationHistory() {
       [dashboardUser?.city, dashboardUser?.place, dashboardUser?.state]
         .filter(Boolean)
         .join(", ") || "Not recorded";
-    const lastDonation = eligibility.last_donation_date || "No verified donation recorded";
-    const nextEligible = eligibility.next_review_date || "Not calculated";
+    const lastDonation = eligibility.last_donation_date
+      ? formatEligibilityDate(eligibility.last_donation_date)
+      : "No verified donation recorded";
+    const nextEligible = formatEligibilityDate(eligibility.next_review_date);
     const remaining = eligibility.remaining_waiting_days;
-    summary.textContent = `Last recorded donation: ${lastDonation} · Next eligible donation date (preliminary): ${nextEligible} · Remaining configured waiting period: ${remaining === null ? "not applicable" : `${remaining} day(s)`} · Configured interval: ${eligibility.eligibility_interval_months} calendar month(s).`;
+    summary.textContent = `Last ${eligibility.has_pending_donation_report ? "reported" : "recorded"} donation: ${lastDonation} · Next eligible date: ${nextEligible} · Remaining 3-calendar-month waiting period: ${remaining === null ? "not applicable" : `${remaining} day(s)`}.${eligibility.has_pending_donation_report ? " Report awaiting authorized verification; live matching is blocked." : ""}`;
     const statusLabels = {
-      eligible_for_review: "Eligible for Review",
-      recovery_period_in_progress: "Recovery Period in Progress",
-      awaiting_eligibility_review: "Awaiting Eligibility Review",
-      eligibility_confirmed: "Eligibility Confirmed",
-      temporarily_ineligible: "Temporarily Ineligible",
-      medical_review_required: "Medical Review Required"
+      eligible_for_review: "REVIEW REQUIRED",
+      recovery_period_in_progress: "WAITING PERIOD",
+      awaiting_eligibility_review: "REVIEW REQUIRED",
+      eligibility_confirmed: "ELIGIBLE",
+      temporarily_ineligible: "REVIEW REQUIRED",
+      medical_review_required: "REVIEW REQUIRED"
     };
     document.getElementById("donationEligibilitySummary").textContent =
       `Status: ${statusLabels[eligibility.status] || "Medical Review Required"} · Recovery progress ${eligibility.recovery_progress_percent}% · Live matching: ${eligibility.can_appear_in_live_matching ? "available if you confirm availability" : "not currently available"} · Review request: ${data.review.request_status.replaceAll("_", " ")}.`;
@@ -146,7 +178,7 @@ async function loadDonorDonationHistory() {
     }
     rows.replaceChildren(...data.donations.map(donation => makeTextElement(
       "p",
-      `${donation.donation_date} · Next review date ${donation.next_review_date} · ${donation.verification_status}`,
+      `${formatEligibilityDate(donation.donation_date)} · Next review date ${formatEligibilityDate(donation.next_review_date)} · ${donation.verification_status}`,
       "request"
     )));
   } catch (error) {
@@ -521,10 +553,27 @@ async function loadPatientResponses() {
   }
 }
 
+function getCurrentPatientRequestForDonor() {
+  const bloodGroup = document.getElementById("searchBloodGroup").value;
+  const city = document.getElementById("searchCity").value.trim().replace(/\s+/g, " ").toLowerCase();
+  const state = document.getElementById("searchState").value.trim().replace(/\s+/g, " ").toLowerCase();
+  const matchingRequests = patientBloodRequests.filter(request =>
+    String(request.blood_group || "").toUpperCase() === bloodGroup &&
+    String(request.city || "").trim().replace(/\s+/g, " ").toLowerCase() === city &&
+    (!state || String(request.state || "").trim().replace(/\s+/g, " ").toLowerCase() === state) &&
+    !["fulfilled", "cancelled"].includes(
+      String(request.request_status || "").toLowerCase()
+    )
+  );
+  return matchingRequests.find(request => !request.selected_donor_user_id) ||
+    matchingRequests[0] ||
+    null;
+}
+
 async function confirmPatientDonor(requestId, donorUserId, button) {
   if (!donorUserId) return;
   if (!window.confirm(
-    "Select this donor for coordination? This does not confirm medical compatibility or eligibility. Coordinate with the hospital or blood bank."
+    `Select this donor for emergency request ${requestId}? This does not confirm medical compatibility or eligibility. Coordinate with the hospital or blood bank.`
   )) return;
   button.disabled = true;
   const messages = [
@@ -544,6 +593,7 @@ async function confirmPatientDonor(requestId, donorUserId, button) {
     );
     await loadPatientResponses();
     await loadPatientRequestStatuses();
+    await searchPatientLiveDonors();
     messages.forEach(message => {
       message.textContent = result.message;
     });
@@ -551,6 +601,7 @@ async function confirmPatientDonor(requestId, donorUserId, button) {
     console.error("Patient donor selection could not be saved:", error);
     await loadPatientResponses();
     await loadPatientRequestStatuses();
+    button.disabled = false;
     messages.forEach(message => {
       message.textContent = error.message;
     });
@@ -693,7 +744,6 @@ async function searchPatientLiveDonors(event) {
   const message = document.getElementById("liveDonorAvailabilityMessage");
   const results = document.getElementById("liveDonorAvailabilityResults");
   const requestCard = document.getElementById("patientRequestCard");
-  requestCard.hidden = true;
   if (!form.reportValidity()) {
     patientLiveAvailabilitySearchId += 1;
     button.disabled = false;
@@ -727,6 +777,7 @@ async function searchPatientLiveDonors(event) {
       document.getElementById("requestDistrict").value = document.getElementById("searchArea").value.trim() ||
         document.getElementById("searchCity").value.trim();
       document.getElementById("targetDonorUserId").value = "";
+      document.getElementById("allowAvailableDonorSelection").value = "false";
       document.getElementById("contactTargetState").value = "";
       document.getElementById("contactTargetSummary").hidden = true;
       document.getElementById("confirmEmergencyRequest").checked = false;
@@ -758,6 +809,42 @@ async function searchPatientLiveDonors(event) {
           )]
           : [])
       );
+      const request = getCurrentPatientRequestForDonor();
+      if (request?.selected_donor_user_id) {
+        card.append(makeTextElement(
+          "p",
+          String(request.selected_donor_user_id) === String(donor.donor_user_id)
+            ? `Selected for request ${request.request_id} · Donor Selected.`
+            : `Request ${request.request_id} already has a donor selected.`
+        ));
+      } else {
+        const confirmButton = makeTextElement("button", "Confirm Donor");
+        confirmButton.type = "button";
+        confirmButton.addEventListener("click", () => {
+          const currentRequest = getCurrentPatientRequestForDonor();
+          if (!currentRequest) {
+            if (window.confirm("Submit an emergency request before selecting this donor?")) {
+              document.getElementById("allowAvailableDonorSelection").value = "true";
+              document.getElementById("requestBlood").value = document.getElementById("searchBloodGroup").value;
+              document.getElementById("requestCity").value =
+                document.getElementById("searchCity").value.trim();
+              document.getElementById("requestDistrict").value =
+                document.getElementById("searchArea").value.trim() ||
+                document.getElementById("searchCity").value.trim();
+              requestCard.hidden = false;
+              document.getElementById("patientRequestTitle").scrollIntoView({
+                block: "start",
+                behavior: "smooth"
+              });
+              document.getElementById("patientRequestMessage").textContent =
+                "Submit an emergency request first. Then confirm a matching donor for that request.";
+            }
+            return;
+          }
+          confirmPatientDonor(currentRequest.request_id, donor.donor_user_id, confirmButton);
+        });
+        card.append(confirmButton);
+      }
       return card;
     });
     results.replaceChildren(...cards);
@@ -781,6 +868,7 @@ async function loadPatientRequestStatuses() {
   if (!container || !message) return;
   try {
     const { requests } = await requestJson("/api/my-blood-requests", { cache: "no-store" });
+    patientBloodRequests = requests;
     if (!requests.length) {
       container.replaceChildren(makeTextElement("p", "No emergency requests submitted yet.", "muted"));
       message.textContent = "";
@@ -797,13 +885,20 @@ async function loadPatientRequestStatuses() {
         ),
         makeTextElement("p", `Location: ${request.city}${request.district ? `, ${request.district}` : ""} · Needed by ${formatDashboardDate(request.needed_at)}.`, "muted")
       );
+      if (request.selected_donor_user_id) {
+        article.append(makeTextElement(
+          "p",
+          `Selected donor: ${request.selected_donor_name || "Donor (name not shared)"} · Donor Selected.`
+        ));
+      }
       const donorResponses = request.donor_responses || [];
       const selectedDonorResponse = donorResponses.find(response => response.patient_selected);
+      const hasSelectedDonor = Boolean(request.selected_donor_user_id || selectedDonorResponse);
       const hasDonorConfirmation = donorResponses.some(response => response.status === "Donor Confirmed");
       article.append(makeTextElement(
         "p",
         `Donor selection: ${
-          selectedDonorResponse
+          hasSelectedDonor
             ? request.request_status === "Fulfilled"
               ? "Donor Selected — Blood Receipt Confirmed"
               : "Donor Selected — Coordination Pending"
@@ -849,7 +944,9 @@ async function loadPatientRequestStatuses() {
         );
         article.append(makeTextElement(
           "p",
-          requestClosed ? "No Donor Response" : "Waiting for Donor Response",
+          request.selected_donor_user_id
+            ? "Selected from Live Donor Availability; no donor response notification was required."
+            : requestClosed ? "No Donor Response" : "Waiting for Donor Response",
           "muted"
         ));
       }
@@ -881,7 +978,9 @@ async function loadPatientRequestStatuses() {
                   ? "Request marked Not Confirmed by administrator"
               : event.event_type === "patient_confirmed_blood_received"
                 ? "Patient confirmed blood received"
-          : `Authorized coordinator update: ${event.new_status}`;
+          : event.event_type === "patient_selected_donor"
+            ? "Donor selected for coordination"
+            : `Authorized coordinator update: ${event.new_status}`;
         article.append(makeTextElement("p", `${label} · ${formatDashboardDate(event.created_at)}`, "muted"));
       });
       const escalated = request.events.some(event => event.event_type === "request_escalated");
@@ -1006,6 +1105,8 @@ async function submitPatientEmergencyRequest(event) {
         needed_at: neededAt.toISOString(),
         consent: form.elements.consent.checked,
         confirm_request: document.getElementById("confirmEmergencyRequest").checked,
+        allow_available_donor_selection:
+          document.getElementById("allowAvailableDonorSelection").value === "true",
         match_donors: form.elements.match_donors.checked
       })
     });
@@ -1016,6 +1117,7 @@ async function submitPatientEmergencyRequest(event) {
         ? `Request ${requestId} saved successfully. Status: Pending Verification. No eligible, available, opted-in donors matched this request.`
         : `Request ${requestId} saved successfully. Status: Pending Verification. Donor notifications were not requested.`;
     document.getElementById("targetDonorUserId").value = "";
+    document.getElementById("allowAvailableDonorSelection").value = "false";
     document.getElementById("contactTargetState").value = "";
     document.getElementById("contactTargetSummary").hidden = true;
     document.getElementById("confirmEmergencyRequest").checked = false;

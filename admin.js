@@ -6,6 +6,11 @@
   const loginForm = document.getElementById("loginForm");
   const loginMessage = document.getElementById("loginMessage");
   const refreshStatus = document.getElementById("refreshStatus");
+  const eligibilityLabels = {
+    locked_waiting_period: "LOCKED — WAITING PERIOD",
+    review_required: "REVIEW REQUIRED",
+    eligible: "ELIGIBLE"
+  };
   let isRefreshing = false;
   let dashboardData = null;
 
@@ -39,6 +44,18 @@
     if (!value) return "—";
     const date = new Date(value);
     return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
+  }
+
+  function formatDateOnly(value) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ""));
+    return match ? `${match[3]}-${match[2]}-${match[1]}` : "—";
+  }
+
+  function donationDateLabel(donor) {
+    if (donor.last_donation_date) return formatDateOnly(donor.last_donation_date);
+    if (donor.has_donated_before === false || donor.has_donated_before === 0 ||
+        donor.has_donated_before === "0") return "Never donated";
+    return "Not provided";
   }
 
   function normalizeAvailabilityValue(value) {
@@ -97,7 +114,7 @@
   }
 
   function availabilityLabel(status) {
-    return status === "available" ? "Available" : "Not Available";
+    return status === "available" ? "AVAILABLE" : "NOT AVAILABLE";
   }
 
   function getAdminAvailabilityStatus(donor) {
@@ -170,6 +187,7 @@
       const adminReview = donor.admin_availability_action
         ? `${donor.admin_availability_action}${donor.admin_availability_reason ? `: ${donor.admin_availability_reason}` : ""} · ${formatDate(donor.admin_availability_reviewed_at)}`
         : "No admin availability review";
+      const eligibilityStatus = eligibilityLabels[donor.eligibility_status] || "REVIEW REQUIRED";
       return [
         donor.full_name,
         donor.username || "Legacy account",
@@ -181,9 +199,12 @@
         availabilityWindow,
         formatDate(donor.last_confirmed_at),
         donor.email,
-        donor.last_donation_date,
-        donor.next_eligible_date,
-        String(donor.eligibility_status || "awaiting_review").replaceAll("_", " "),
+        donationDateLabel(donor),
+        donor.next_eligible_date ? formatDateOnly(donor.next_eligible_date) : "Not provided",
+        donor.account_status === "LOCKED"
+          ? "🔒 LOCKED — three-month waiting period is active"
+          : "NOT LOCKED",
+        eligibilityStatus,
         donor.eligibility_review_decision
           ? `${donor.eligibility_review_decision} by ${donor.eligibility_reviewed_by || "authorized staff"} · ${formatDate(donor.eligibility_reviewed_at)}`
           : "No authorized review",
@@ -195,9 +216,12 @@
     }), emptyMessage, [
       "", "", "", "", "", "",
       values => {
-        return `availability-badge ${values[6] === "Not Available" ? "not-available" : "available"}`;
+        return `availability-badge ${values[6] === "NOT AVAILABLE" ? "not-available" : "available"}`;
       },
-      "", "", "", "", "", "", "", "", "availability-dates", "", "availability-actions"
+      "", "", "", "", "",
+      values => values[12].startsWith("🔒 LOCKED") ? "locked-status" : "",
+      values => values[13] === "ELIGIBLE" ? "eligible-status" : values[13] === "REVIEW REQUIRED" ? "review-required" : "locked-status",
+      "", "", "availability-dates", "", "availability-actions"
     ]);
 
     const tbody = document.getElementById("donorRows");
@@ -206,6 +230,22 @@
       if (!donor) return;
       const cell = row.lastElementChild;
       const currentStatus = getDonorAvailabilityStatus(donor);
+      if (donor.can_admin_review_eligibility &&
+          donor.eligibility_status !== "eligible") {
+        for (const [decision, label] of [
+          ["eligible", "Mark Eligible"],
+          ["deferred", "Defer Eligibility"]
+        ]) {
+          const reviewButton = document.createElement("button");
+          reviewButton.type = "button";
+          reviewButton.className = decision === "eligible" ? "button" : "button-secondary";
+          reviewButton.textContent = label;
+          reviewButton.addEventListener("click", () =>
+            reviewDonorEligibility(donor.user_id, decision)
+          );
+          cell.append(reviewButton, " ");
+        }
+      }
       if (donor.can_admin_confirm_availability && currentStatus === "unconfirmed") {
         const confirmButton = document.createElement("button");
         confirmButton.type = "button";
@@ -232,7 +272,7 @@
           updateDonorAvailability(donor.user_id, "revoke")
         );
         cell.append(revokeButton);
-      } else {
+      } else if (!cell.hasChildNodes()) {
         cell.textContent = donor.eligibility_status !== "eligible"
           ? "Eligibility approval required"
           : Number(donor.availability_search_consent) !== 1
@@ -263,6 +303,36 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action, reason })
       });
+      message.textContent = result.message;
+      await refreshDashboard();
+    } catch (error) {
+      message.textContent = error.message;
+    }
+  }
+
+  async function reviewDonorEligibility(donorId, decision) {
+    const message = document.getElementById("donorAvailabilityAdminMessage");
+    const notes = window.prompt(
+      decision === "eligible"
+        ? "Record the review note supporting eligibility (optional):"
+        : "Record why eligibility is deferred (required):",
+      ""
+    );
+    if (notes === null) return;
+    if (decision === "deferred" && !notes.trim()) {
+      message.textContent = "A reason is required to defer eligibility.";
+      return;
+    }
+    message.textContent = "Validating the waiting period and current cleared screening…";
+    try {
+      const result = await requestJson(
+        `/api/admin/donors/${encodeURIComponent(donorId)}/eligibility-review`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ decision, notes: notes.trim() })
+        }
+      );
       message.textContent = result.message;
       await refreshDashboard();
     } catch (error) {
@@ -350,6 +420,9 @@
             ? "Request Not Confirmed"
             : request.request_status
       }`,
+      request.request_type === "Blood request" && request.selected_donor_user_id
+        ? `${request.selected_donor_name || "Donor (name not shared)"} · ID ${request.selected_donor_user_id}`
+        : "No donor selected",
       donorResponseStatus(request),
       request.request_type === "Blood request"
         ? `${request.patient_confirmation_status || "Not confirmed"}${request.patient_confirmed_at ? ` · ${formatDate(request.patient_confirmed_at)}` : ""}`
@@ -432,9 +505,9 @@
     addRow(document.getElementById("donationRows"), donations.map(donation => [
       donation.full_name,
       donation.blood_group,
-      donation.donation_date,
+      formatDateOnly(donation.donation_date),
       donation.eligibility_interval_months,
-      donation.next_eligible_date,
+      formatDateOnly(donation.next_eligible_date),
       donation.verification_status,
       `${donation.recorded_by_admin_username} / ${donation.verified_by_admin_username}`,
       formatDate(donation.verified_at),
@@ -472,8 +545,8 @@
     addRow(document.getElementById("donationCorrectionRows"), corrections.map(correction => [
       correction.full_name,
       String(correction.donation_id),
-      correction.previous_donation_date,
-      correction.corrected_donation_date,
+      formatDateOnly(correction.previous_donation_date),
+      formatDateOnly(correction.corrected_donation_date),
       correction.corrected_by,
       formatDate(correction.corrected_at),
       correction.correction_note
@@ -485,8 +558,8 @@
     const rows = requests.map(request => [
       request.full_name,
       request.blood_group,
-      request.last_donation_date,
-      request.next_review_date,
+      formatDateOnly(request.last_donation_date),
+      formatDateOnly(request.next_review_date),
       formatDate(request.requested_at),
       request.request_status,
       request.latest_staff_decision || "No clinical decision",
@@ -730,13 +803,32 @@
       ? data.recent_verified_donations.map(donation =>
         Object.assign(document.createElement("p"), {
           className: "status-line",
-          textContent: `${donation.full_name} · ${donation.blood_group} · ${donation.donation_date} · next review ${donation.next_eligible_date} · verified ${formatDate(donation.verified_at)}`
+          textContent: `${donation.full_name} · ${donation.blood_group} · ${formatDateOnly(donation.donation_date)} · next review ${formatDateOnly(donation.next_eligible_date)} · verified ${formatDate(donation.verified_at)}`
         })
       )
       : [Object.assign(document.createElement("p"), {
         className: "status-line",
         textContent: "No verified donation records yet."
       })]));
+    const cooldownDonors = data.donors.filter(donor =>
+      donor.account_status === "LOCKED" || donor.account_status === "REVIEW REQUIRED"
+    );
+    addRow(document.getElementById("donorCooldownRows"), cooldownDonors.map(donor => [
+      donor.full_name,
+      donor.blood_group,
+      donor.city,
+      donor.place,
+      donationDateLabel(donor),
+      donor.next_eligible_date ? formatDateOnly(donor.next_eligible_date) : "Not provided",
+      donor.account_status === "LOCKED"
+        ? "🔒 LOCKED — three-month waiting period is active"
+        : donor.account_status || eligibilityLabels[donor.eligibility_status] || "REVIEW REQUIRED",
+      donor.account_status === "LOCKED" ? `${donor.remaining_waiting_days} day(s)` : "Waiting period ended"
+    ]), "No donors are currently locked or awaiting eligibility review.", [
+      "", "", "", "", "", "",
+      values => values[6].startsWith("🔒 LOCKED") ? "locked-status" : "review-required",
+      ""
+    ]);
     renderDonors();
     renderPatients();
     renderRequests(data);
@@ -868,7 +960,7 @@
           notes: form.elements.notes.value.trim()
         })
       });
-      message.textContent = `${result.message} Next interval date: ${result.next_eligible_date}.`;
+      message.textContent = `${result.message} Next interval date: ${formatDateOnly(result.next_eligible_date)}.`;
       await Promise.all([refreshDashboard(), refreshDonations()]);
     } catch (error) {
       message.textContent = error.message;
