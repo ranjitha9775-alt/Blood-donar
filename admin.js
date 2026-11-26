@@ -509,6 +509,8 @@
       donation.eligibility_interval_months,
       formatDateOnly(donation.next_eligible_date),
       donation.verification_status,
+      donation.points_awarded,
+      donation.certificate_id || "Not issued",
       `${donation.recorded_by_admin_username} / ${donation.verified_by_admin_username}`,
       formatDate(donation.verified_at),
       donation.notes,

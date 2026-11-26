@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
-    "check": "node --check server.js && node --check app.js && node --check login.js && node --check admin.js && node --check dashboard.js && node --check blood-bank-review.js && node --check blood-bank-portal.js && node --check donor-eligibility.js && node --check eligibility-portal-utils.js && node --check notification-center.js && node --check notification-utils.js && node --check portal-nav.js && node --check donation-date.js && node --check stock-utils.js",
+    "check": "node --check server.js && node --check app.js && node --check login.js && node --check admin.js && node --check dashboard.js && node --check blood-bank-review.js && node --check blood-bank-portal.js && node --check donor-eligibility.js && node --check eligibility-portal-utils.js && node --check notification-center.js && node --check notification-utils.js && node --check portal-nav.js && node --check donation-date.js && node --check stock-utils.js && node --check donor-reward-utils.js",
     "test": "node --test"
   },
   "type": "commonjs",
@@ -20,6 +20,7 @@
     "dotenv": "^18.0.8",
     "express": "^5.3.0",
     "express-session": "^1.19.0",
-    "mysql2": "^3.24.6"
+    "mysql2": "^3.24.6",
+    "pdfkit": "^0.16.0"
   }
 }

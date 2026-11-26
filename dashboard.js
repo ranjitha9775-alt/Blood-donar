@@ -186,6 +186,58 @@ async function loadDonorDonationHistory() {
   }
 }
 
+async function loadDonorRewards() {
+  const summary = document.getElementById("rewardPointsSummary");
+  const badge = document.getElementById("donorBadgeSummary");
+  try {
+    const data = await requestJson("/api/donor/rewards");
+    summary.textContent =
+      `Total points: ${data.total_points} · Verified donations: ${data.verified_donation_count}`;
+    badge.textContent = `Current badge: ${data.badge}`;
+    document.getElementById("donorAchievementRows").replaceChildren(
+      ...data.achievements.map(achievement => makeTextElement(
+        "p",
+        `${achievement.unlocked ? "✓" : "○"} ${achievement.name} — ${achievement.minimumDonations} verified donation(s)`,
+        "request"
+      ))
+    );
+    const rewardHistory = document.getElementById("donorRewardHistory");
+    rewardHistory.replaceChildren(...(data.reward_history.length
+      ? data.reward_history.map(reward => makeTextElement(
+        "p",
+        `+${reward.points} points · ${reward.description}${reward.donation_date ? ` · Donation date ${formatEligibilityDate(reward.donation_date)}` : ""}`,
+        "request"
+      ))
+      : [makeTextElement("p", "Points are added only after an authorized donation verification.", "muted")]));
+    const certificates = document.getElementById("donorCertificates");
+    certificates.replaceChildren(...(data.certificates.length
+      ? data.certificates.map(certificate => {
+        const row = document.createElement("article");
+        row.className = "request";
+        row.append(
+          makeTextElement("strong", `Certificate ${certificate.certificate_id}`),
+          makeTextElement(
+            "p",
+            `Verified donation on ${formatEligibilityDate(certificate.donation_date)} · Issued by ${certificate.issuer}`
+          )
+        );
+        const download = document.createElement("a");
+        download.className = "button-secondary";
+        download.href = `/api/donor/certificates/${encodeURIComponent(certificate.certificate_id)}/download`;
+        download.textContent = "Download PDF";
+        row.append(download);
+        return row;
+      })
+      : [makeTextElement("p", "No certificates have been issued yet.", "muted")]));
+  } catch (error) {
+    summary.textContent = error.message;
+    badge.textContent = "";
+    document.getElementById("donorAchievementRows").replaceChildren();
+    document.getElementById("donorRewardHistory").replaceChildren();
+    document.getElementById("donorCertificates").replaceChildren();
+  }
+}
+
 async function saveDonorAvailability(status, options = {}) {
   const buttons = [
     document.getElementById("availabilityToggle"),
@@ -1195,6 +1247,8 @@ async function loadDashboard() {
       await loadDonorAvailability();
       document.getElementById("donationHistoryCard").hidden = false;
       await loadDonorDonationHistory();
+      document.getElementById("donorRewardsCard").hidden = false;
+      await loadDonorRewards();
       document.getElementById("availabilityCard").hidden = false;
       if (window.location.hash === "#availabilityCard") {
         window.requestAnimationFrame(() => {

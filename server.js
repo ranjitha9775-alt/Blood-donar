@@ -27,6 +27,11 @@ const {
 } = require('./availability-utils');
 const { calculateStock, getStockStatus, isStockFreshForUtcDate } = require('./stock-utils');
 const {
+  createCertificatePdf,
+  getDonorAchievements,
+  getDonorBadge
+} = require('./donor-reward-utils');
+const {
   canRequestEligibilityReview,
   getDonorEligibilityStatus,
   getDaysBetweenDates,
@@ -81,6 +86,25 @@ async function saveAdminNotifications(executor, notification) {
     [payload.title, payload.message, payload.notification_type,
       payload.related_request_id, payload.dedupe_key]
   );
+}
+
+async function issueVerifiedDonationReward(executor, donation) {
+  await executor.execute(
+    `INSERT INTO donation_rewards
+       (donor_user_id, donation_id, reward_type, points, description, created_at)
+     VALUES (?, ?, 'verified_donation', 100, 'Verified blood donation', UTC_TIMESTAMP())`,
+    [donation.donor_user_id, donation.donation_id]
+  );
+  const certificateId = `LD-${crypto.randomUUID().replace(/-/g, '').toUpperCase()}`;
+  await executor.execute(
+    `INSERT INTO certificates
+       (certificate_id, donation_id, donor_user_id, donor_name, donation_date,
+        issued_at, issuer)
+     VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP(), 'LifeDrop')`,
+    [certificateId, donation.donation_id, donation.donor_user_id,
+      donation.donor_name, donation.donation_date]
+  );
+  return certificateId;
 }
 
 async function reportNotificationFailure(context, requestId, error) {
@@ -966,6 +990,26 @@ async function initializeDonationCoordinationSchema(userIdType) {
         REFERENCES users (user_id) ON DELETE RESTRICT
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
   );
+  const [donationHistoryIndexes] = await db.query('SHOW INDEX FROM donor_donation_history');
+  if (!donationHistoryIndexes.some(index => index.Key_name === 'uq_donation_history_donor_date')) {
+    const [[duplicateGroups]] = await db.query(
+      `SELECT COUNT(*) AS duplicate_groups
+       FROM (
+         SELECT donor_user_id, donation_date
+         FROM donor_donation_history
+         GROUP BY donor_user_id, donation_date
+         HAVING COUNT(*) > 1
+       ) duplicate_donation_dates`
+    );
+    if (Number(duplicateGroups.duplicate_groups) > 0) {
+      throw new Error(
+        'Cannot prevent duplicate donor/date donations because existing duplicate records need administrator review.'
+      );
+    }
+    await db.query(
+      'CREATE UNIQUE INDEX uq_donation_history_donor_date ON donor_donation_history (donor_user_id, donation_date)'
+    );
+  }
   await db.query(
     `CREATE TABLE IF NOT EXISTS donor_eligibility_reviews (
       review_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -1563,6 +1607,83 @@ async function initializePortalSchemaCompatibility() {
   }
 }
 
+async function initializeDonorRewardsSchema(userIdType, requestIdType) {
+  await db.query(
+    `CREATE TABLE IF NOT EXISTS donation_rewards (
+      reward_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+      donor_user_id ${userIdType} NOT NULL,
+      donation_id BIGINT UNSIGNED NULL,
+      blood_request_id ${requestIdType} NULL,
+      camp_registration_id BIGINT UNSIGNED NULL,
+      reward_type ENUM('verified_donation', 'emergency_bonus', 'camp_participation') NOT NULL,
+      points INT UNSIGNED NOT NULL,
+      description VARCHAR(255) NOT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (reward_id),
+      UNIQUE KEY uq_donation_reward_source (donation_id, reward_type),
+      UNIQUE KEY uq_camp_reward_source (camp_registration_id, reward_type),
+      KEY idx_donation_rewards_donor (donor_user_id, created_at),
+      CONSTRAINT chk_donation_reward_points CHECK (
+        (reward_type = 'verified_donation' AND points = 100
+          AND donation_id IS NOT NULL AND blood_request_id IS NULL
+          AND camp_registration_id IS NULL)
+        OR
+        (reward_type = 'emergency_bonus' AND points = 50
+          AND donation_id IS NOT NULL AND blood_request_id IS NOT NULL
+          AND camp_registration_id IS NULL)
+        OR
+        (reward_type = 'camp_participation' AND points = 30
+          AND camp_registration_id IS NOT NULL AND blood_request_id IS NULL)
+      ),
+      CONSTRAINT fk_donation_reward_donor FOREIGN KEY (donor_user_id)
+        REFERENCES users (user_id) ON DELETE RESTRICT,
+      CONSTRAINT fk_donation_reward_donation FOREIGN KEY (donation_id)
+        REFERENCES donor_donation_history (donation_id) ON DELETE RESTRICT,
+      CONSTRAINT fk_donation_reward_request FOREIGN KEY (blood_request_id)
+        REFERENCES blood_requests (request_id) ON DELETE RESTRICT,
+      CONSTRAINT fk_donation_reward_camp_registration FOREIGN KEY (camp_registration_id)
+        REFERENCES camp_registrations (registration_id) ON DELETE RESTRICT
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
+  );
+  await db.query(
+    `CREATE TABLE IF NOT EXISTS certificates (
+      certificate_id CHAR(35) NOT NULL,
+      donation_id BIGINT UNSIGNED NOT NULL,
+      donor_user_id ${userIdType} NOT NULL,
+      donor_name VARCHAR(100) NOT NULL,
+      donation_date DATE NOT NULL,
+      issued_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      issuer VARCHAR(50) NOT NULL DEFAULT 'LifeDrop',
+      PRIMARY KEY (certificate_id),
+      UNIQUE KEY uq_certificate_donation (donation_id),
+      KEY idx_certificate_donor (donor_user_id, issued_at),
+      CONSTRAINT fk_certificate_donation FOREIGN KEY (donation_id)
+        REFERENCES donor_donation_history (donation_id) ON DELETE RESTRICT,
+      CONSTRAINT fk_certificate_donor FOREIGN KEY (donor_user_id)
+        REFERENCES users (user_id) ON DELETE RESTRICT
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
+  );
+  await db.query(
+    `INSERT IGNORE INTO donation_rewards
+       (donor_user_id, donation_id, reward_type, points, description, created_at)
+     SELECT donor_user_id, donation_id, 'verified_donation', 100,
+            'Verified blood donation', UTC_TIMESTAMP()
+     FROM donor_donation_history
+     WHERE verification_status = 'verified'`
+  );
+  await db.query(
+    `INSERT IGNORE INTO certificates
+       (certificate_id, donation_id, donor_user_id, donor_name, donation_date,
+        issued_at, issuer)
+     SELECT CONCAT('LD-', UPPER(REPLACE(UUID(), '-', ''))),
+            dh.donation_id, dh.donor_user_id, u.full_name, dh.donation_date,
+            dh.verified_at, 'LifeDrop'
+     FROM donor_donation_history dh
+     JOIN users u ON u.user_id = dh.donor_user_id AND u.role = 'donor'
+     WHERE dh.verification_status = 'verified'`
+  );
+}
+
 async function initializeDatabase() {
   if (PORTAL_SCHEMA) {
     await initializePortalSchemaCompatibility();
@@ -1834,6 +1955,7 @@ async function initializeDatabase() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
   );
   await initializeDonationCoordinationSchema(appUserIdType);
+  await initializeDonorRewardsSchema(appUserIdType, appRequestIdType);
   const [currentUserColumns] = await db.query('SHOW COLUMNS FROM users');
   if (!currentUserColumns.some(column => column.Field === 'state')) {
     await db.query("ALTER TABLE users ADD COLUMN state VARCHAR(80) NOT NULL DEFAULT '' AFTER city");
@@ -4724,10 +4846,16 @@ app.get('/api/admin/donations', requireDatabase, requireAdminConfigured, require
                 dh.verification_status, dh.recorded_by_admin_username,
                 dh.verified_by_admin_username,
                 DATE_FORMAT(dh.verified_at, '%Y-%m-%dT%H:%i:%sZ') AS verified_at,
-                dh.notes
+                dh.notes, c.certificate_id,
+                COALESCE(rewards.points, 0) AS points_awarded
          FROM donor_donation_history dh
          JOIN users u ON u.user_id = dh.donor_user_id
          JOIN donors d ON d.user_id = dh.donor_user_id
+         LEFT JOIN certificates c ON c.donation_id = dh.donation_id
+         LEFT JOIN (
+           SELECT donation_id, SUM(points) AS points
+           FROM donation_rewards GROUP BY donation_id
+         ) rewards ON rewards.donation_id = dh.donation_id
          ORDER BY dh.donation_date DESC, dh.donation_id DESC
          LIMIT 500`
       ),
@@ -4847,6 +4975,18 @@ app.patch('/api/admin/donations/:donationId', requireDatabase, requireAdminConfi
         await connection.rollback();
         return res.status(400).json({ message: 'The corrected date must differ from the current record.' });
       }
+      const [[conflictingDonation]] = await connection.execute(
+        `SELECT donation_id FROM donor_donation_history
+         WHERE donor_user_id = ? AND donation_date = ? AND donation_id <> ?
+         LIMIT 1 FOR UPDATE`,
+        [donation.donor_user_id, donationDate, donationId]
+      );
+      if (conflictingDonation) {
+        await connection.rollback();
+        return res.status(409).json({
+          message: 'Another donation is already recorded for this donor and date. The correction was not saved.'
+        });
+      }
       const nextReviewDate = addCalendarMonths(donationDate, DONATION_ELIGIBILITY_MONTHS);
       await connection.execute(
         `INSERT INTO donor_donation_history_corrections
@@ -4863,6 +5003,10 @@ app.patch('/api/admin/donations/:donationId', requireDatabase, requireAdminConfi
          WHERE donation_id = ?`,
         [donationDate, DONATION_ELIGIBILITY_MONTHS, nextReviewDate,
           req.admin.username, donationId]
+      );
+      await connection.execute(
+        'UPDATE certificates SET donation_date = ? WHERE donation_id = ?',
+        [donationDate, donationId]
       );
       const [[latestDonation]] = await connection.execute(
         `SELECT donation_date, next_eligible_date FROM donor_donation_history
@@ -5129,7 +5273,7 @@ app.post('/api/admin/donors/:donorId/donations', requireDatabase, requireAdminCo
     try {
       await connection.beginTransaction();
       const [[donor]] = await connection.execute(
-        `SELECT d.user_id FROM donors d
+        `SELECT d.user_id, u.full_name FROM donors d
          JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'
          WHERE d.user_id = ? FOR UPDATE`,
         [donorId]
@@ -5137,6 +5281,18 @@ app.post('/api/admin/donors/:donorId/donations', requireDatabase, requireAdminCo
       if (!donor) {
         await connection.rollback();
         return res.status(404).json({ message: 'Donor profile was not found.' });
+      }
+      const [[existingDonation]] = await connection.execute(
+        `SELECT donation_id FROM donor_donation_history
+         WHERE donor_user_id = ? AND donation_date = ?
+         LIMIT 1 FOR UPDATE`,
+        [donorId, donationDate]
+      );
+      if (existingDonation) {
+        await connection.rollback();
+        return res.status(409).json({
+          message: 'A donation for this donor and date is already recorded. No duplicate points or certificate were issued.'
+        });
       }
       const [result] = await connection.execute(
         `INSERT INTO donor_donation_history
@@ -5147,6 +5303,12 @@ app.post('/api/admin/donors/:donorId/donations', requireDatabase, requireAdminCo
         [donorId, donationDate, DONATION_ELIGIBILITY_MONTHS, nextEligibleDate,
           req.admin.username, req.admin.username, notes || null]
       );
+      const certificateId = await issueVerifiedDonationReward(connection, {
+        donor_user_id: donorId,
+        donation_id: result.insertId,
+        donor_name: donor.full_name,
+        donation_date: donationDate
+      });
       const [[latestDonation]] = await connection.execute(
         `SELECT donation_date, next_eligible_date
          FROM donor_donation_history
@@ -5183,6 +5345,8 @@ app.post('/api/admin/donors/:donorId/donations', requireDatabase, requireAdminCo
         donation_date: formatDatabaseDateOnly(latestDonation.donation_date),
         next_eligible_date: formatDatabaseDateOnly(latestDonation.next_eligible_date),
         verification_status: 'verified',
+        points_awarded: 100,
+        certificate_id: certificateId,
         message: 'Donation recorded and verified. The donor is excluded from matching until the interval passes and qualified staff make a new eligibility decision.'
       });
     } catch (error) {
@@ -6044,6 +6208,102 @@ app.get('/api/availability/count', requireDatabase, requireSession, async (req, 
     res.status(500).json({ message: 'Could not check current donor availability.' });
   }
 });
+
+app.get('/api/donor/rewards', requireDatabase, requireSession, async (req, res) => {
+  if (req.user.role !== 'donor') {
+    return res.status(403).json({ message: 'Only donor accounts can view donor rewards.' });
+  }
+  try {
+    const [[countRow]] = await db.execute(
+      `SELECT COUNT(*) AS verified_donation_count
+       FROM donor_donation_history
+       WHERE donor_user_id = ? AND verification_status = 'verified'`,
+      [req.user.user_id]
+    );
+    const [[pointsRow]] = await db.execute(
+      `SELECT COALESCE(SUM(points), 0) AS total_points
+       FROM donation_rewards
+       WHERE donor_user_id = ?`,
+      [req.user.user_id]
+    );
+    const [[history], [certificates]] = await Promise.all([
+      db.execute(
+        `SELECT r.reward_id, r.reward_type, r.points, r.description,
+                DATE_FORMAT(dh.donation_date, '%Y-%m-%d') AS donation_date,
+                DATE_FORMAT(r.created_at, '%Y-%m-%dT%H:%i:%sZ') AS created_at
+         FROM donation_rewards r
+         LEFT JOIN donor_donation_history dh ON dh.donation_id = r.donation_id
+         WHERE r.donor_user_id = ?
+         ORDER BY r.created_at DESC, r.reward_id DESC
+         LIMIT 200`,
+        [req.user.user_id]
+      ),
+      db.execute(
+        `SELECT c.certificate_id, c.donor_name,
+                DATE_FORMAT(c.donation_date, '%Y-%m-%d') AS donation_date,
+                DATE_FORMAT(c.issued_at, '%Y-%m-%dT%H:%i:%sZ') AS issued_at,
+                c.issuer
+         FROM certificates c
+         JOIN donor_donation_history dh ON dh.donation_id = c.donation_id
+         WHERE c.donor_user_id = ? AND dh.verification_status = 'verified'
+         ORDER BY c.issued_at DESC, c.certificate_id DESC
+         LIMIT 200`,
+        [req.user.user_id]
+      )
+    ]);
+    const verifiedDonationCount = Number(countRow.verified_donation_count);
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      total_points: Number(pointsRow.total_points),
+      verified_donation_count: verifiedDonationCount,
+      badge: getDonorBadge(verifiedDonationCount),
+      achievements: getDonorAchievements(verifiedDonationCount),
+      reward_history: history,
+      certificates
+    });
+  } catch (error) {
+    console.error('Donor reward summary lookup failed:', error.code || error.message);
+    res.status(500).json({ message: 'Could not load your reward points and certificates.' });
+  }
+});
+
+app.get('/api/donor/certificates/:certificateId/download',
+  requireDatabase, requireSession, async (req, res) => {
+    if (req.user.role !== 'donor') {
+      return res.status(403).json({ message: 'Only donor accounts can download donor certificates.' });
+    }
+    const certificateId = req.params.certificateId;
+    if (typeof certificateId !== 'string' || !/^LD-[A-F0-9]{32}$/.test(certificateId)) {
+      return res.status(400).json({ message: 'Enter a valid LifeDrop certificate ID.' });
+    }
+    try {
+      const [[certificate]] = await db.execute(
+        `SELECT c.certificate_id, c.donor_name,
+                DATE_FORMAT(c.donation_date, '%Y-%m-%d') AS donation_date,
+                DATE_FORMAT(c.issued_at, '%Y-%m-%d') AS issued_date
+         FROM certificates c
+         JOIN donor_donation_history dh ON dh.donation_id = c.donation_id
+         WHERE c.certificate_id = ? AND c.donor_user_id = ?
+           AND dh.verification_status = 'verified'
+         LIMIT 1`,
+        [certificateId, req.user.user_id]
+      );
+      if (!certificate) {
+        return res.status(404).json({ message: 'No verified certificate was found for this donor account.' });
+      }
+      const pdf = await createCertificatePdf(certificate);
+      res.set({
+        'Cache-Control': 'no-store',
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': `attachment; filename="${certificate.certificate_id}.pdf"`
+      });
+      res.send(pdf);
+    } catch (error) {
+      console.error('Donor certificate generation failed:', error.code || error.message);
+      res.status(500).json({ message: 'Could not generate your appreciation certificate.' });
+    }
+  }
+);
 
 app.get('/api/donor/donation-history', requireDatabase, requireSession, async (req, res) => {
   if (req.user.role !== 'donor') {
