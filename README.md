@@ -41,7 +41,7 @@ The shared desktop/mobile navigation links to Home, Donor Portal, Donor Eligibil
 9. Run `npm install`, then `npm start`.
 10. Open `http://localhost:3000`. Visit `http://localhost:3000/admin` and sign in with `ADMIN_USERNAME` and `ADMIN_PASSWORD`. `localhost` is only your own computer; this is not the public deployed website URL.
 
-On startup, the server detects the portal schema, preserves its existing `recipient` accounts, adds the `patient` role used by the current app, and adapts donor/request fields without deleting records. It creates the date-availability, date-history, private screening, donation-history, eligibility-review, request-event, in-app notification, and (only if absent) blood-bank tables; it reuses existing bank, inventory, and audit records and adds missing compatible columns/indexes. Availability is stored independently from eligibility: donors' `availability_status` is not overwritten when cooldown or review state changes in `eligibility_status`. Matching still requires an active availability confirmation and all current eligibility checks. The donation-coordination startup migration adds `blood_requests.target_donor_user_id` and its index only when absent, preserving existing request records. Donor profiles are backfilled without marking them available. Existing `donor_availability` rows are synchronized only when they contain an actual confirmation timestamp. Unknown confirmations stay **Unconfirmed**. The database user needs permission to create/alter tables and indexes. The local health endpoint is `http://localhost:3000/api/health`. Additive migration scripts are in `migrations/006_donation_inventory_coordination.sql` through `migrations/018_admin_donor_eligibility_reviews.sql`; migration 010 adds eligibility review-request and donation-correction audit tables, migration 011 adds the in-app notification inbox without replacing existing notification records, migration 012 adds timed donor availability, migration 014 allows the existing request-status column to record **Donor Selected** without dropping existing status values, migration 015 adds donor status fields without removing records, and migration 018 adds a nullable administrator reviewer reference for audited eligibility decisions. Startup ensures the selected-donor ID and confirmation timestamp columns exist on `blood_requests`.
+On startup, the server detects the portal schema, preserves its existing `recipient` accounts, adds the `patient` role used by the current app, and adapts donor/request fields without deleting records. It creates additive availability, screening, donation-history, rewards, certificate, eligibility-review, request-event, notification, and (only if absent) blood-bank tables; it reuses existing bank, inventory, and audit records and adds missing compatible columns/indexes. Availability is stored independently from eligibility, and matching still requires current donor confirmation, consent, and eligibility checks. Startup stops if database initialization fails. Donor/date duplicates are not deleted; if any exist, the server reports them for administrator review instead of creating the unique index. The database user needs permission to create/alter tables and indexes. The local health endpoint is `http://localhost:3000/api/health`. Additive SQL migrations are in `migrations/`; migration 019 adds verified-donation rewards and certificates without replacing existing records.
 
 ## Donor availability and emergency notifications
 
@@ -78,7 +78,7 @@ Run these checks against a dedicated local test database and test accounts only.
 2. Register a dedicated donor account. Select **I have never donated blood** or enter the most recent donation date; future dates must be rejected. A donor with a recent donation should appear as **LOCKED** in the Donor Eligibility and Admin portals, remain saved in MySQL, and be absent from patient searches. On the date three calendar months later the portal should show **REVIEW REQUIRED**, not medical clearance. A never-donated donor is not locked but must still complete eligibility screening and review. Sign in and confirm availability remains a separate action.
 3. Open Donor Eligibility from navigation, check the preliminary status, next date, remaining waiting period, screening status, and reason. Submit health screening from the Donor Portal and confirm the eligibility page shows screening/review state but does not expose detailed answers. Use its **Manage availability** link to return to the donor portal.
 4. Save **Available to Donate**, reload the page, and verify the timestamp/status persist. Choose **Not Available** and confirm its success message; then search as a patient and verify the donor is absent. A match requires all eligibility and donor-consent gates, so do not weaken them to make a demo search succeed.
-5. For expiry testing, use only the dedicated donor test account: set general availability, then backdate that test donor's expiry with a uniquely scoped local SQL statement, replacing the username with that test account:
+5. For expiry testing, use only the dedicated donor test account: choose **Available**, then backdate that test donor's expiry with a uniquely scoped local SQL statement, replacing the username with that test account:
 
    ```sql
    UPDATE donors d
@@ -125,14 +125,14 @@ Schema changes are tracked under `migrations/`; the additive donor account-statu
 - `PATCH /api/admin/blood-requests/:requestId/confirm` — admin-session-only update of a pending emergency request to **Confirmed** or **Not Confirmed** (`{"status":"Confirmed"}` / `{"status":"Not Confirmed"}`). It persists to the existing request status column without changing donor responses, donor selection, coordinator status, or fulfillment. The Patient Portal displays **Request Confirmed by Administrator**, **Request Not Confirmed by Administrator**, or **Pending Administrator Confirmation** from that saved status.
 - `GET /api/admin/dashboard` — protected admin endpoint with actual availability states, confirmation/expiry, saved dates, and request records. The request table shows donor response counts as **Donor Confirmed**, **Waiting for Donor Response**, or **Donor Declined**, separately from the overall request status. Search responses never include donor contact or health information.
 
-Configure `HEALTH_DATA_ENCRYPTION_KEY` as exactly 64 hexadecimal characters generated from 32 random bytes. Keep it private and stable; losing or changing it makes newly encrypted health details unreadable. New health submissions fail with a clear service-unavailable response until it is configured. The donor waiting period is three calendar months, but it is a workflow restriction, not medical guidance or automatic certification. Blood-stock freshness uses the server's UTC calendar date. Existing `DB_*`, `SESSION_SECRET`, `ADMIN_USERNAME`, and `ADMIN_PASSWORD` settings remain required as documented. `DONOR_RESPONSE_WINDOW_MINUTES` is optional (default 120).
+Configure `HEALTH_DATA_ENCRYPTION_KEY` as exactly 64 hexadecimal characters generated from 32 random bytes. Keep it private and stable; losing or changing it makes newly encrypted health details unreadable. Production startup requires it. The donor waiting period is three calendar months, but it is a workflow restriction, not medical guidance or automatic certification. Blood-stock freshness uses the server's UTC calendar date. `DONOR_RESPONSE_WINDOW_MINUTES` is optional (default 120).
 
 Blood-bank roles alone do not grant bank access. A trusted database administrator must verify a staff account, ensure its `users.role` is `blood_bank`, then map it to one active bank in `blood_bank_staff`. The inspected local database currently has two bank records and no staff mappings or inventory rows. Do not assign accounts without organizational authorization. Only in-app request updates are stored by LifeDrop; no SMS or push notification is sent.
 
 ### Test and verify the feature
 
-1. In VS Code, run `npm start` and open `http://localhost:3000`. Use a dedicated donor test account at `/login`, then open `/donar-dashboard.html`. In **My Donation Availability**, choose **Generally Available**, set the start/end times, opt into patient search and emergency responses as desired, and click **Available**. Verify status and timestamps, confirm that a future start is not matchable before it begins, refresh the page, and confirm that **Not Available** excludes the donor. The backend rejects a general availability confirmation if explicit valid dates/times are not supplied.
-2. Choose **Available on Selected Dates**, add at least two future dates, save them, then mark one date unavailable and save again. Verify the list persists after a refresh. Ensure that a patient search for one saved date can match while an adjacent unselected date does not.
+1. In VS Code, run `npm start` and open `http://localhost:3000`. Use a dedicated donor test account at `/login`, then open `/donar-dashboard.html`. In **My Donation Availability**, choose **Available**, optionally enable patient-search and emergency-response consent, and verify status is saved after refresh. Confirm the status expires after its server-managed 42-hour window; **Not Available** should immediately remove the donor from matching. Donor availability does not establish medical eligibility.
+2. Use a dedicated patient test account to search for the test donor's exact blood group and registered city/state. Verify that only donors with current availability, consent, and required eligibility appear, and that private contact/health details are not exposed.
 3. Submit a health screening from the donor dashboard. It should display **Pending Review**, remain separate from availability, and never appear in patient search. A valid blood-bank staff account can use `/blood-bank-review.html`; patient and ordinary admin sessions must receive a 403 from the private screening API.
 4. In MySQL Workbench, inspect test-donor confirmation and date records:
 
@@ -169,50 +169,42 @@ Blood-bank roles alone do not grant bank access. A trusted database administrato
 
 Blood-bank staff accounts are not self-registered through the portal; an administrator must authorize and map each existing `blood_bank` account to an active bank. Coordinate urgent care directly with the hospital or blood bank; a donor response does not guarantee donation.
 
-## Deploy online with Railway
+## Prepare and deploy on Render
 
-LifeDrop serves its frontend and API from one Express service. The frontend uses relative API URLs, so it does not need a separate API base URL or CORS configuration when deployed this way.
+LifeDrop serves the frontend and API from one Express service. Frontend API calls use same-origin relative URLs; no separate API URL or CORS setting is needed. The repository includes a Render Blueprint in `render.yaml`; it sets the build command (`npm ci && npm run check && npm test`), start command (`npm start`), Node runtime, and `/api/health` health check. Node versions `>=20 <27` are supported.
 
-1. Confirm that the GitHub repository `ranjitha9775-alt/Blood-donar` contains the project files (including `server.js`, `package.json`, `package-lock.json`, `admin.html`, `admin.js`, and `index.html`). Commit and push updates from your project folder:
+**Do not deploy until the remote MySQL database, backup, network access, and all production secrets are configured.** Render does not provision this project's MySQL database. Create/choose a MySQL host that accepts secure connections from Render. A production `DB_HOST` must be the provider's remote hostname, never `localhost`. Restrict database network access to the Render service's outbound IP addresses when your Render plan and database provider support it; require TLS and use a least-privilege database account.
 
-   ```powershell
-   git add .gitignore .env.example README.md package.json package-lock.json server.js app.js login.js login.html admin.html admin.js index.html assets dashboard.js blood-bank-review.html blood-bank-review.js donar-dashboard.html patient-dashboard.html migrations
-   git commit -m "Prepare LifeDrop for deployment"
-   git push origin main
-   ```
+1. In your GitHub repository, open [Render's New Blueprint page](https://dashboard.render.com/blueprints) and connect `ranjitha9775-alt/Blood-donar` on branch `main`. Review the Blueprint before confirming it. It does **not** create or migrate a MySQL database.
+2. Before allowing the first deploy, fill in every prompted `sync: false` variable in Render's Environment settings:
 
-   If your branch is named `master`, use `git push origin master` instead. Never add `.env`, `node_modules`, database dumps, or credentials. `.gitignore` excludes local environment files and installed packages.
+   | Variable | Value to enter |
+   | --- | --- |
+   | `DB_HOST` | Remote hostname supplied by your MySQL provider; not `localhost` |
+   | `DB_PORT` | MySQL port supplied by your provider, usually `3306` |
+   | `DB_USER` | Dedicated MySQL application user |
+   | `DB_PASSWORD` | That user's private password |
+   | `DB_NAME` | The target database name. Use `blood_donar_portal` if that is the database you prepared |
+   | `HEALTH_DATA_ENCRYPTION_KEY` | 64 hexadecimal characters generated from 32 random bytes |
+   | `ADMIN_USERNAME` | Private admin username, 3–80 characters |
+   | `ADMIN_PASSWORD` | Unique private admin password, 12–128 characters |
 
-2. Open [Railway](https://railway.com), sign in with GitHub, choose **New Project** → **Deploy from GitHub repo**, authorize Railway to access `Blood-donar`, and select that repository. Keep the service root at the repository root. The project already provides the production commands `npm ci` (install) and `npm start` (start); Node.js 20 or newer is required.
-3. In the Railway project, choose **New** → **Database** → **MySQL**. Wait until the database service reports that it is running. In that service's **Backups** settings, enable recurring backups/point-in-time recovery if available on your plan, and verify the retention and restore process.
-4. In the Node service's **Variables** settings, add the following. Replace `MySQL` in each reference with the exact display name of your Railway MySQL service if it is named differently. Railway supplies the referenced values; do not type your actual database password into source files.
+   The Blueprint sets `NODE_ENV=production` and `DB_SSL=true`, and Render generates `SESSION_SECRET`. Keep that generated session secret stable; do not replace it casually, as doing so signs out current sessions. If the MySQL provider gives you a CA certificate, add it as the optional `DB_SSL_CA` variable. Keep every password/key in Render's Environment settings only, never in GitHub or this file.
 
-   ```text
-   NODE_ENV=production
-   SESSION_SECRET=<generate a unique random secret locally>
-   ADMIN_USERNAME=<choose a private admin username>
-   ADMIN_PASSWORD=<set a unique password of at least 12 characters>
-   DB_HOST=${{MySQL.MYSQLHOST}}
-   DB_PORT=${{MySQL.MYSQLPORT}}
-   DB_USER=${{MySQL.MYSQLUSER}}
-   DB_PASSWORD=${{MySQL.MYSQLPASSWORD}}
-   DB_NAME=${{MySQL.MYSQLDATABASE}}
-   ```
-
-   Enter these values manually; do not bulk-import `.env.example`, whose values are examples only.
-
-   Generate a session secret in PowerShell with:
+3. Generate the health encryption key locally in PowerShell:
 
    ```powershell
-   node -e "console.log(require('node:crypto').randomBytes(48).toString('hex'))"
+   node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
    ```
 
-   Paste its output directly into the Railway `SESSION_SECRET` variable. Keep it private and stable; do not commit it or send it in chat.
-5. In the Node service settings, set the health-check path to `/api/health` if the dashboard offers that setting, then deploy/redeploy after saving variables. The API health endpoint reports success only after the MySQL connection and startup schema initialization succeed.
-6. In the Node service's **Networking** settings, generate a public domain. Open that HTTPS URL to use LifeDrop. The frontend and API share the same origin, and Railway provides the `PORT` environment variable.
-7. Confirm the deployed URL and open `https://YOUR-DOMAIN/api/health`. Expect JSON with `"server":"running"` and `"database":"connected"`. Also register a test account, sign out/in, create a test camp registration and blood request, confirm the request appears on the board, then sign in from another browser/session to confirm persisted access. Remove test data only by identifying the exact test account and records.
+   Paste the output into `HEALTH_DATA_ENCRYPTION_KEY`. Save a secure backup of this key; losing or changing it makes health-screening records encrypted with it unreadable. Generate a separate, unique admin password; do not send passwords or generated keys in chat.
 
-Railway and database service availability/pricing may change; check the dashboard's current plan and charges before creating services. Do not enter real patient or donor personal information until you have considered consent, privacy, retention, account recovery, and applicable legal requirements.
+4. Configure your MySQL provider to permit TLS connections from Render and grant the app user the schema permissions needed for the existing additive startup migrations. Take and verify a restorable backup before connecting an existing database. Existing local MySQL data is **not** copied to the remote host automatically. Do not import a dump into a non-empty database without inspecting and backing it up first.
+5. In Render, set the service's health-check path to `/api/health` (the Blueprint already requests it), then start the deploy only after the environment variables and remote database are ready. The service binds to Render's `PORT` on `0.0.0.0`; incomplete production settings or failed database initialization stop startup rather than silently running a broken service.
+6. When the deployment succeeds, use the HTTPS `onrender.com` address shown in Render. The same address serves pages and APIs. Check `https://YOUR-SERVICE.onrender.com/api/health`; it must report `"server":"running"` and `"database":"connected"`.
+7. Test only with dedicated test accounts and requests, not real donor/patient data. Verify registration/login/logout, admin login, donor availability, patient requests, camp registration, stock lookup, verified donation reward/badge, and certificate download. The app does not migrate local records, send SMS/push messages, or guarantee blood availability. Use the existing manual test checklist below; remove only test rows created by you after identifying them precisely.
+
+Read [Render's Node/Express deployment guide](https://render.com/docs/deploy-node-express-app), [Blueprint documentation](https://render.com/docs/blueprint-spec), and [Node version settings](https://render.com/docs/node-version) for current dashboard behavior. Check provider pricing, backup retention, and outbound-IP/network requirements before creating services. Do not enter real patient or donor information until privacy, consent, retention, and applicable legal requirements have been addressed.
 
 ### Existing local database data
 
@@ -231,7 +223,7 @@ The app creates its tables on startup. The MySQL user needs permission to create
 ## Accounts and live donor availability
 
 - Donors and patients create accounts with a unique username, email address, and password. Usernames are unique and case-insensitive; use 3–32 letters, numbers, dots, underscores, or hyphens. Passwords are bcrypt-hashed before storage and are never included in dashboard responses. Donor account/profile creation is transactional across `users` and `donors`. Patient registration also collects hospital, units, and urgency, then transactionally saves the account in `users` and its initial `Pending` blood request in `patients`. New users sign in with username and password; accounts created before usernames were introduced can continue signing in with their email and password. After registration, the home page stays open and users may select Login when they are ready to sign in. Registration clears any existing session, so the new account is not logged in automatically.
-- To verify patient blood requests in MySQL Workbench, select the `lifedrop` schema and run:
+- To verify patient blood requests in MySQL Workbench, select the configured database (the inspected local database is `blood_donar_portal`) and run:
 
   ```sql
   SELECT patient_id, patient_name, age, gender, blood_group, hospital_name,

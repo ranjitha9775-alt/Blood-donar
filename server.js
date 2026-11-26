@@ -46,9 +46,25 @@ const {
 } = require('./notification-utils');
 
 const app = express();
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+app.disable('x-powered-by');
+if (IS_PRODUCTION) app.set('trust proxy', 1);
+app.use((req, res, next) => {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'strict-origin-when-cross-origin'
+  });
+  next();
+});
 const PORT = Number(process.env.PORT || 3000);
-const DATABASE_NAME = process.env.DB_NAME || 'lifedrop';
+const DATABASE_NAME = process.env.DB_NAME || 'blood_donar_portal';
 const PORTAL_SCHEMA = DATABASE_NAME === 'blood_donar_portal';
+const DB_HOST = (process.env.DB_HOST || (IS_PRODUCTION ? '' : 'localhost')).trim();
+const DB_PORT = Number(process.env.DB_PORT || 3306);
+const DB_USER = process.env.DB_USER || (IS_PRODUCTION ? '' : 'root');
+const DB_PASSWORD = process.env.DB_PASSWORD || '';
+const DB_SSL_CA = process.env.DB_SSL_CA || '';
 const DONOR_CITY_SQL = "COALESCE(NULLIF(TRIM(d.city), ''), NULLIF(TRIM(u.city), ''))";
 const DONOR_STATE_SQL = "COALESCE(NULLIF(TRIM(d.state), ''), NULLIF(TRIM(u.state), ''))";
 const USER_AREA_SQL = PORTAL_SCHEMA
@@ -354,10 +370,51 @@ const CAMPS = new Map([
   ['camp-demo-02', 'Give Blood, Share Hope'],
   ['camp-demo-03', 'Neighbourhood Donor Meet']
 ]);
-const sessionSecret = process.env.SESSION_SECRET;
-if (!sessionSecret && process.env.NODE_ENV === 'production') {
-  throw new Error('SESSION_SECRET must be configured in production.');
+
+if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
+  throw new Error('PORT must be a valid TCP port between 1 and 65535.');
 }
+
+if (IS_PRODUCTION) {
+  const missingSettings = [];
+  if (typeof process.env.SESSION_SECRET !== 'string' || process.env.SESSION_SECRET.length < 32) {
+    missingSettings.push('SESSION_SECRET (at least 32 characters)');
+  }
+  if (!/^[a-f\d]{64}$/i.test(process.env.HEALTH_DATA_ENCRYPTION_KEY || '')) {
+    missingSettings.push('HEALTH_DATA_ENCRYPTION_KEY (64 hexadecimal characters)');
+  }
+  if (!DB_HOST || /^(localhost\.?|127(?:\.\d{1,3}){3}|::1|\[::1\])$/i.test(DB_HOST) ||
+      DB_HOST.toLowerCase().endsWith('.localhost')) {
+    missingSettings.push('DB_HOST (remote MySQL hostname; not localhost)');
+  }
+  if (!process.env.DB_PORT ||
+      !Number.isInteger(DB_PORT) || DB_PORT < 1 || DB_PORT > 65535) {
+    missingSettings.push('DB_PORT (1-65535)');
+  }
+  if (!DB_USER) missingSettings.push('DB_USER');
+  if (!DB_PASSWORD) missingSettings.push('DB_PASSWORD');
+  if (!process.env.DB_NAME?.trim()) missingSettings.push('DB_NAME');
+  if (!process.env.ADMIN_USERNAME?.trim() ||
+      process.env.ADMIN_USERNAME.trim().length < 3 ||
+      process.env.ADMIN_USERNAME.trim().length > 80) {
+    missingSettings.push('ADMIN_USERNAME (3-80 characters)');
+  }
+  if (typeof process.env.ADMIN_PASSWORD !== 'string' ||
+      process.env.ADMIN_PASSWORD.length < 12 ||
+      process.env.ADMIN_PASSWORD.length > 128) {
+    missingSettings.push('ADMIN_PASSWORD (12-128 characters)');
+  }
+  if (process.env.DB_SSL !== 'true') {
+    missingSettings.push('DB_SSL=true (encrypted remote MySQL connection)');
+  }
+  if (missingSettings.length) {
+    throw new Error(
+      `Production configuration is incomplete or invalid: ${missingSettings.join(', ')}.`
+    );
+  }
+}
+
+const sessionSecret = process.env.SESSION_SECRET;
 const signingSecret = sessionSecret || crypto.randomBytes(32).toString('hex');
 const healthDataEncryptionKey = typeof process.env.HEALTH_DATA_ENCRYPTION_KEY === 'string' &&
   /^[a-f\d]{64}$/i.test(process.env.HEALTH_DATA_ENCRYPTION_KEY)
@@ -370,14 +427,17 @@ let bloodStockMasterFetchedAt = 0;
 let bloodStockAlertTimer = null;
 
 const db = mysql.createPool({
-  host: process.env.DB_HOST || 'localhost',
-  port: Number(process.env.DB_PORT || 3306),
-  user: process.env.DB_USER || 'root',
-  password: process.env.DB_PASSWORD || '',
+  host: DB_HOST,
+  port: DB_PORT,
+  user: DB_USER,
+  password: DB_PASSWORD,
   database: DATABASE_NAME,
   waitForConnections: true,
   connectionLimit: 10,
-  timezone: 'Z'
+  timezone: 'Z',
+  ...(IS_PRODUCTION
+    ? { ssl: DB_SSL_CA ? { ca: DB_SSL_CA } : {} }
+    : {})
 });
 
 async function refreshDonorEligibilityStatuses(executor = db, donorUserId = null) {
@@ -7959,13 +8019,24 @@ app.use((error, req, res, next) => {
   next(error);
 });
 
-const server = app.listen(PORT, async () => {
-  console.log(`LifeDrop backend running at http://localhost:${PORT}`);
+const server = app.listen(PORT, '0.0.0.0', async () => {
+  console.log(`LifeDrop backend listening on port ${PORT}`);
   try {
     await initializeDatabase();
     console.log('MySQL database connected and donor availability table is ready.');
   } catch (error) {
     console.error('Database initialization failed:', error.code || error.message);
+    server.close(async closeError => {
+      if (closeError) {
+        console.error('Server shutdown after startup failure failed:', closeError.code || closeError.message);
+      }
+      try {
+        await db.end();
+      } catch (shutdownError) {
+        console.error('Database shutdown after startup failure failed:', shutdownError.code || shutdownError.message);
+      }
+      process.exitCode = 1;
+    });
   }
 });
 
