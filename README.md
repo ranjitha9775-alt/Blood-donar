@@ -1,18 +1,16 @@
 # LifeDrop — Blood Donor, Emergency and Blood Availability Portal
 
-LifeDrop is a student project demo. Donor availability, account profiles, donation-camp interest, and blood requests use a MySQL-backed API.
+LifeDrop is a blood donor emergency and blood availability portal, deployed on Render. Donor availability, account profiles, donation-camp interest, and blood requests use a MySQL-backed API.
 
-## Open the website
+## Live website
 
 [**Open the deployed LifeDrop website**](https://blood-donar-3.onrender.com)
 
-[Open LifeDrop on this computer](http://localhost:3000)
-
-The Render link is the public website. The localhost link works only while the LifeDrop server is running on your computer.
+LifeDrop is deployed on Render. Use the public link above to access the website.
 
 The shared desktop/mobile navigation links to Home, Donor Portal, Donor Eligibility, Blood Bank Portal, Patient Portal, Live Donor Search, Emergency Blood Request, Admin Portal, and Login / Register. Patient Portal and Live Donor Search open the patient dashboard; Emergency Blood Request opens its request form there. Signed-out portal visitors are sent to login and returned to their selected destination after successful login. A signed-in user whose role does not match the selected portal sees an explanation; the patient-required flow offers **Switch to Patient Account**, which logs out the current session before returning to login. Roles are never converted automatically. The Admin Portal uses its separate admin sign-in.
 
-## Run the application
+## Run locally for development
 
 1. Install Node.js and MySQL.
 2. Use the existing `blood_donar_portal` database. The application does not drop, recreate, or replace it.
@@ -171,42 +169,13 @@ Blood-bank roles alone do not grant bank access. A trusted database administrato
 
 Blood-bank staff accounts are not self-registered through the portal; an administrator must authorize and map each existing `blood_bank` account to an active bank. Coordinate urgent care directly with the hospital or blood bank; a donor response does not guarantee donation.
 
-## Prepare and deploy on Render
+## Existing Render deployment
 
-LifeDrop serves the frontend and API from one Express service. Frontend API calls use same-origin relative URLs; no separate API URL or CORS setting is needed. The repository includes a Render Blueprint in `render.yaml`; it sets the build command (`npm ci && npm run check && npm test`), start command (`npm start`), Node runtime, and `/api/health` health check. Node versions `>=20 <27` are supported.
+The public website and API run from the existing Render service at [blood-donar-3.onrender.com](https://blood-donar-3.onrender.com). The app uses the existing Aiven MySQL database `defaultdb`.
 
-**Do not deploy until the remote MySQL database, backup, network access, and all production secrets are configured.** Render does not provision this project's MySQL database. Create/choose a MySQL host that accepts secure connections from Render. A production `DB_HOST` must be the provider's remote hostname, never `localhost`. Restrict database network access to the Render service's outbound IP addresses when your Render plan and database provider support it; require TLS and use a least-privilege database account.
+To publish future code changes, push them to the existing GitHub repository's `main` branch and deploy that commit to the existing Render service (automatic deploy, or **Manual Deploy → Deploy latest commit**). Do not create another Render service or GitHub repository, replace the Aiven database, or change `DB_NAME=defaultdb`. Keep production credentials and keys only in Render's Environment settings; never commit them to GitHub.
 
-1. In your GitHub repository, open [Render's New Blueprint page](https://dashboard.render.com/blueprints) and connect `ranjitha9775-alt/Blood-donar` on branch `main`. Review the Blueprint before confirming it. It does **not** create or migrate a MySQL database.
-2. Before allowing the first deploy, fill in every prompted `sync: false` variable in Render's Environment settings:
-
-   | Variable | Value to enter |
-   | --- | --- |
-   | `DB_HOST` | Remote hostname supplied by your MySQL provider; not `localhost` |
-   | `DB_PORT` | MySQL port supplied by your provider, usually `3306` |
-   | `DB_USER` | Dedicated MySQL application user |
-   | `DB_PASSWORD` | That user's private password |
-   | `DB_NAME` | The existing target database name. For this Aiven deployment, keep `defaultdb` |
-   | `HEALTH_DATA_ENCRYPTION_KEY` | 64 hexadecimal characters generated from 32 random bytes |
-   | `ADMIN_USERNAME` | Private admin username, 3–80 characters |
-   | `ADMIN_PASSWORD` | Unique private admin password, 12–128 characters |
-
-   The Blueprint sets `NODE_ENV=production` and `DB_SSL=true`, and Render generates `SESSION_SECRET`. Keep that generated session secret stable; do not replace it casually, as doing so signs out current sessions. If the MySQL provider gives you a CA certificate, add it as the optional `DB_SSL_CA` variable. Keep every password/key in Render's Environment settings only, never in GitHub or this file.
-
-3. Generate the health encryption key locally in PowerShell:
-
-   ```powershell
-   node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
-   ```
-
-   Paste the output into `HEALTH_DATA_ENCRYPTION_KEY`. Save a secure backup of this key; losing or changing it makes health-screening records encrypted with it unreadable. Generate a separate, unique admin password; do not send passwords or generated keys in chat.
-
-4. Configure your MySQL provider to permit TLS connections from Render and grant the app user the schema permissions needed for the existing additive startup migrations. Take and verify a restorable backup before connecting an existing database. Existing local MySQL data is **not** copied to the remote host automatically. Do not import a dump into a non-empty database without inspecting and backing it up first.
-5. In Render, set the service's health-check path to `/api/health` (the Blueprint already requests it), then start the deploy only after the environment variables and remote database are ready. The service binds to Render's `PORT` on `0.0.0.0`; incomplete production settings or failed database initialization stop startup rather than silently running a broken service.
-6. When the deployment succeeds, use the HTTPS `onrender.com` address shown in Render. The same address serves pages and APIs. Check `https://YOUR-SERVICE.onrender.com/api/health`; it must report `"server":"running"` and `"database":"connected"`.
-7. Test only with dedicated test accounts and requests, not real donor/patient data. Verify registration/login/logout, admin login, donor availability, patient requests, camp registration, stock lookup, verified donation reward/badge, and certificate download. The app does not migrate local records, send SMS/push messages, or guarantee blood availability. Use the existing manual test checklist below; remove only test rows created by you after identifying them precisely.
-
-Read [Render's Node/Express deployment guide](https://render.com/docs/deploy-node-express-app), [Blueprint documentation](https://render.com/docs/blueprint-spec), and [Node version settings](https://render.com/docs/node-version) for current dashboard behavior. Check provider pricing, backup retention, and outbound-IP/network requirements before creating services. Do not enter real patient or donor information until privacy, consent, retention, and applicable legal requirements have been addressed.
+After a deploy, check [the existing service health endpoint](https://blood-donar-3.onrender.com/api/health). It should report `"server":"running"` and `"database":"connected"`. Back up `defaultdb` before schema changes; the application applies its additive startup migrations and stops if database initialization fails.
 
 ### Existing local database data
 
