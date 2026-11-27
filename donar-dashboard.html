@@ -36,6 +36,8 @@
     .availability-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 18px 0; }
     .availability-toggle { min-width: 180px; border-radius: 999px; background: #167447; color: #fff; }
     .availability-toggle.available { background: #167447; color: #fff; }
+    .availability-unavailable { min-width: 180px; border-radius: 999px; background: var(--red); color: #fff; }
+    .availability-unavailable:hover:not(:disabled) { background: #a61f31; }
     .availability-current { margin: 0; font-weight: 750; }
     dialog { width: min(520px, calc(100% - 28px)); max-height: 90vh; overflow: auto; padding: 22px; border: 1px solid var(--line); border-radius: 16px; color: var(--ink); box-shadow: 0 18px 60px #10182840; }
     dialog h2 { margin-bottom: 8px; }
@@ -150,8 +152,8 @@
         <div><strong>Last confirmed</strong><br><time class="muted" id="lastConfirmedAt">Not confirmed yet</time></div>
       </div>
       <div class="availability-controls">
-        <button id="availabilityToggle" class="availability-toggle" type="button">Available</button>
-        <button id="notAvailableButton" class="button-secondary" type="button">Not Available</button>
+        <button id="availabilityToggle" class="availability-toggle" type="button">AVAILABLE</button>
+        <button id="notAvailableButton" class="availability-unavailable" type="button">NOT AVAILABLE</button>
       </div>
       <div>
         <label class="consent"><input id="publicContactConsent" type="checkbox"><span>Allow my confirmed blood group and registered city/state to appear in patient Live Donor Search. This must be enabled for patients to find me.</span></label>
