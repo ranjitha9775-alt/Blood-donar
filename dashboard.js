@@ -191,16 +191,63 @@ async function loadDonorRewards() {
   const badge = document.getElementById("donorBadgeSummary");
   try {
     const data = await requestJson("/api/donor/rewards");
-    summary.textContent =
-      `Total points: ${data.total_points} · Verified donations: ${data.verified_donation_count}`;
-    badge.textContent = `Current badge: ${data.badge}`;
+    document.getElementById("rewardTotalPoints").textContent = String(data.total_points);
+    document.getElementById("rewardDonationCount").textContent = String(data.verified_donation_count);
+    document.getElementById("rewardCurrentLevel").textContent = data.badge;
+    summary.textContent = "Reward points and certificates are issued only after an authorized administrator verifies a donation.";
+    badge.textContent = `Earned badge level: ${data.badge}`;
+    const progressText = document.getElementById("donorAchievementProgress");
+    const progressBar = document.getElementById("donorAchievementProgressBar");
+    if (data.next_achievement) {
+      progressText.textContent =
+        `${data.verified_donation_count} of ${data.next_achievement.minimumDonations} verified donations — ` +
+        `${data.next_achievement.donationsRemaining} more to unlock ${data.next_achievement.name}.`;
+      progressBar.max = data.next_achievement.minimumDonations;
+      progressBar.value = data.verified_donation_count;
+    } else {
+      progressText.textContent = "All donor achievement badges have been unlocked.";
+      progressBar.max = 1;
+      progressBar.value = 1;
+    }
     document.getElementById("donorAchievementRows").replaceChildren(
-      ...data.achievements.map(achievement => makeTextElement(
-        "p",
-        `${achievement.unlocked ? "✓" : "○"} ${achievement.name} — ${achievement.minimumDonations} verified donation(s)`,
-        "request"
-      ))
+      ...data.achievements.map(achievement => {
+        const card = document.createElement("article");
+        card.className = `achievement ${achievement.unlocked ? "unlocked" : "locked"}`;
+        const mark = makeTextElement("span", achievement.unlocked ? "✓" : "—", "achievement-mark");
+        mark.setAttribute("aria-hidden", "true");
+        card.append(
+          mark,
+          makeTextElement(
+            "div",
+            `${achievement.name} · ${achievement.unlocked ? "Earned" : "Locked"}`,
+            "achievement-title"
+          )
+        );
+        card.lastElementChild.append(
+          makeTextElement("p", `${achievement.minimumDonations} verified donation(s) required.`)
+        );
+        return card;
+      })
     );
+    const donationHistory = document.getElementById("donorDonationHistory");
+    donationHistory.replaceChildren(...(data.donation_history.length
+      ? data.donation_history.map(donation => {
+        const row = document.createElement("article");
+        row.className = "reward-history-row";
+        row.append(
+          makeTextElement("strong", `Verified donation · ${formatEligibilityDate(donation.donation_date)}`),
+          makeTextElement("p", `+${donation.points_awarded} points awarded`)
+        );
+        if (donation.certificate_id) {
+          const download = document.createElement("a");
+          download.className = "button-secondary";
+          download.href = `/api/donor/certificates/${encodeURIComponent(donation.certificate_id)}/download`;
+          download.textContent = "Download certificate";
+          row.append(download);
+        }
+        return row;
+      })
+      : [makeTextElement("p", "Verified donations will appear here after administrator review.", "muted")]));
     const rewardHistory = document.getElementById("donorRewardHistory");
     rewardHistory.replaceChildren(...(data.reward_history.length
       ? data.reward_history.map(reward => makeTextElement(
@@ -218,7 +265,7 @@ async function loadDonorRewards() {
           makeTextElement("strong", `Certificate ${certificate.certificate_id}`),
           makeTextElement(
             "p",
-            `Verified donation on ${formatEligibilityDate(certificate.donation_date)} · Issued by ${certificate.issuer}`
+            `Verified donation on ${formatEligibilityDate(certificate.donation_date)} · Blood group ${certificate.blood_group || "Not recorded"} · Issued by ${certificate.issuer}`
           )
         );
         const download = document.createElement("a");
@@ -232,7 +279,13 @@ async function loadDonorRewards() {
   } catch (error) {
     summary.textContent = error.message;
     badge.textContent = "";
+    document.getElementById("rewardTotalPoints").textContent = "—";
+    document.getElementById("rewardDonationCount").textContent = "—";
+    document.getElementById("rewardCurrentLevel").textContent = "—";
+    document.getElementById("donorAchievementProgress").textContent = "";
+    document.getElementById("donorAchievementProgressBar").value = 0;
     document.getElementById("donorAchievementRows").replaceChildren();
+    document.getElementById("donorDonationHistory").replaceChildren();
     document.getElementById("donorRewardHistory").replaceChildren();
     document.getElementById("donorCertificates").replaceChildren();
   }

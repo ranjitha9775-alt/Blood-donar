@@ -490,7 +490,12 @@
   }
 
   async function refreshDonations() {
-    const { donors, donations, corrections } = await requestJson("/api/admin/donations");
+    const {
+      donors,
+      donations,
+      corrections,
+      reported_donations: reportedDonations
+    } = await requestJson("/api/admin/donations");
     const donorSelect = document.getElementById("donationDonor");
     const selectedDonor = donorSelect.value;
     donorSelect.replaceChildren(...donors.map(donor => {
@@ -502,6 +507,66 @@
     if (donors.some(donor => String(donor.donor_user_id) === selectedDonor)) {
       donorSelect.value = selectedDonor;
     }
+    const updateDonorRewardSummary = () => {
+      const donor = donors.find(item => String(item.donor_user_id) === donorSelect.value);
+      const summary = document.getElementById("donationDonorRewardsSummary");
+      if (!donor) {
+        summary.textContent = "Select a donor to view their reward level, points, and earned badges.";
+        return;
+      }
+      const earnedBadges = donor.achievements
+        .filter(achievement => achievement.unlocked)
+        .map(achievement => achievement.name);
+      summary.textContent =
+        `Reward level: ${donor.current_reward_level} · Total points: ${donor.total_reward_points} · ` +
+        `Verified donations: ${donor.verified_donation_count} · Earned badges: ${earnedBadges.join(", ") || "None yet"}`;
+    };
+    donorSelect.onchange = updateDonorRewardSummary;
+    updateDonorRewardSummary();
+
+    addRow(
+      document.getElementById("reportedDonationRows"),
+      reportedDonations.map(report => [
+        report.full_name,
+        report.blood_group,
+        formatDateOnly(report.donation_date),
+        formatDate(report.reported_at),
+        ""
+      ]),
+      "No donor-reported donations are awaiting review."
+    );
+    [...document.getElementById("reportedDonationRows").rows].forEach((row, index) => {
+      const report = reportedDonations[index];
+      const cell = row.lastElementChild;
+      if (!report || !cell) return;
+      for (const decision of ["verified", "rejected"]) {
+        const button = document.createElement("button");
+        button.className = decision === "verified" ? "button" : "button button-secondary";
+        button.type = "button";
+        button.textContent = decision === "verified" ? "Verify donation" : "Reject report";
+        button.addEventListener("click", async () => {
+          const message = document.getElementById("reportedDonationMessage");
+          button.disabled = true;
+          message.textContent = decision === "verified"
+            ? "Verifying the report and recording its reward and certificate…"
+            : "Rejecting the reported donation…";
+          try {
+            const result = await requestJson(`/api/admin/donation-reports/${report.report_id}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ decision })
+            });
+            message.textContent = result.message;
+            await Promise.all([refreshDonations(), refreshDashboard()]);
+          } catch (error) {
+            message.textContent = error.message;
+            button.disabled = false;
+          }
+        });
+        cell.append(button);
+      }
+    });
+
     addRow(document.getElementById("donationRows"), donations.map(donation => [
       donation.full_name,
       donation.blood_group,
@@ -518,6 +583,13 @@
     ]), "No completed donations have been recorded.");
     [...document.getElementById("donationRows").rows].forEach((row, index) => {
       const donation = donations[index];
+      const certificateCell = row.cells[7];
+      if (donation?.certificate_id && certificateCell) {
+        const download = document.createElement("a");
+        download.href = `/api/admin/certificates/${encodeURIComponent(donation.certificate_id)}/download`;
+        download.textContent = donation.certificate_id;
+        certificateCell.replaceChildren(download);
+      }
       const cell = row.lastElementChild;
       if (!donation || !cell || donation.verification_status !== "verified") return;
       const button = document.createElement("button");

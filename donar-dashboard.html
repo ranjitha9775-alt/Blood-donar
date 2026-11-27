@@ -55,12 +55,26 @@
     .request-actions button:last-child { background: #555d69; }
     .button-secondary { min-height: 38px; background: white; color: var(--ink); border: 1px solid var(--line); }
     .button-secondary:hover { background: #f7f8fa; }
+    .reward-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 18px 0; }
+    .reward-stat { padding: 16px; border: 1px solid #f0d7db; border-radius: 12px; background: #fff8f9; }
+    .reward-stat span { display: block; color: var(--muted); font-size: 13px; font-weight: 650; }
+    .reward-stat strong { display: block; margin-top: 5px; color: var(--red); font-size: 24px; }
+    .achievement-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .achievement { display: flex; align-items: flex-start; gap: 11px; padding: 12px; border: 1px solid var(--line); border-radius: 11px; background: #f8f9fb; }
+    .achievement.unlocked { border-color: #b7dfc8; background: #f1fbf5; }
+    .achievement-mark { display: grid; flex: 0 0 34px; width: 34px; height: 34px; place-items: center; border-radius: 50%; background: #e4e7ed; color: #555d69; font-weight: 800; }
+    .achievement.unlocked .achievement-mark { background: #167447; color: #fff; }
+    .achievement p { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
+    .achievement-progress { margin: 12px 0 18px; }
+    .achievement-progress progress { display: block; width: 100%; height: 12px; margin-top: 8px; accent-color: var(--red); }
+    .reward-history-row { padding: 13px 0; border-top: 1px solid var(--line); }
+    .reward-history-row:first-child { border-top: 0; }
     .notification-unread { color: #a51f32; font-weight: 750; }
     .request-details { margin-top: 12px; padding: 12px; border-radius: 10px; background: #f8f9fb; }
     .request-details p { margin: 7px 0; }
     .safety { padding: 12px 14px; border-left: 3px solid #e1aa29; background: #fff8e6; color: #5c4a1d; font-size: 13px; }
     [hidden] { display: none !important; }
-    @media (max-width: 520px) { .card { padding: 17px; } .nav { align-items: flex-start; padding: 12px 0; } }
+    @media (max-width: 520px) { .card { padding: 17px; } .nav { align-items: flex-start; padding: 12px 0; } .reward-stats, .achievement-list { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body data-notification-role="donor">
@@ -89,11 +103,23 @@
     </section>
 
     <section class="card" id="donorRewardsCard" aria-labelledby="donorRewardsTitle" hidden>
-      <h2 id="donorRewardsTitle">My Rewards and Achievements</h2>
-      <p class="muted" id="rewardPointsSummary">Loading verified donation rewards…</p>
+      <h2 id="donorRewardsTitle">My Rewards &amp; Achievements</h2>
+      <p class="muted" id="rewardPointsSummary">Points are awarded only after an administrator verifies a completed donation.</p>
+      <div class="reward-stats" aria-label="Reward summary">
+        <article class="reward-stat"><span>Total points</span><strong id="rewardTotalPoints">—</strong></article>
+        <article class="reward-stat"><span>Verified donations</span><strong id="rewardDonationCount">—</strong></article>
+        <article class="reward-stat"><span>Current reward level</span><strong id="rewardCurrentLevel">—</strong></article>
+      </div>
       <p class="muted" id="donorBadgeSummary"></p>
-      <h3>Achievements</h3>
-      <div id="donorAchievementRows" aria-live="polite"></div>
+      <div class="achievement-progress">
+        <h3>Next achievement</h3>
+        <p class="muted" id="donorAchievementProgress">Loading progress…</p>
+        <progress id="donorAchievementProgressBar" max="1" value="0" aria-label="Progress to next donor achievement"></progress>
+      </div>
+      <h3>Earned and locked badges</h3>
+      <div class="achievement-list" id="donorAchievementRows" aria-live="polite"></div>
+      <h3>Verified donation history</h3>
+      <div id="donorDonationHistory" aria-live="polite"></div>
       <h3>Reward history</h3>
       <div id="donorRewardHistory" aria-live="polite"></div>
       <h3>My Certificates</h3>

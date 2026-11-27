@@ -3,12 +3,24 @@
 const PDFDocument = require("pdfkit");
 
 const ACHIEVEMENTS = [
-  { minimumDonations: 1, name: "Beginner Donor" },
-  { minimumDonations: 3, name: "Bronze Donor" },
+  { minimumDonations: 1, name: "New Hero" },
+  { minimumDonations: 2, name: "Bronze Donor" },
   { minimumDonations: 5, name: "Silver Donor" },
   { minimumDonations: 10, name: "Gold Donor" },
-  { minimumDonations: 20, name: "LifeSaver Champion" }
+  { minimumDonations: 15, name: "Platinum Donor" },
+  { minimumDonations: 20, name: "Life Saver Champion" }
 ];
+
+function calculateDonationPoints(verifiedDonationOrdinal) {
+  if (!Number.isSafeInteger(verifiedDonationOrdinal) || verifiedDonationOrdinal < 1) {
+    throw new TypeError("Verified donation ordinal must be a positive safe integer.");
+  }
+  const points = verifiedDonationOrdinal * 100;
+  if (!Number.isSafeInteger(points)) {
+    throw new RangeError("Donation points exceed the safe integer range.");
+  }
+  return points;
+}
 
 function getDonorAchievements(verifiedDonationCount) {
   if (!Number.isSafeInteger(verifiedDonationCount) || verifiedDonationCount < 0) {
@@ -20,21 +32,52 @@ function getDonorAchievements(verifiedDonationCount) {
   }));
 }
 
+function getNextDonorAchievement(verifiedDonationCount) {
+  const next = getDonorAchievements(verifiedDonationCount)
+    .find(achievement => !achievement.unlocked);
+  if (!next) return null;
+  return {
+    ...next,
+    donationsRemaining: next.minimumDonations - verifiedDonationCount,
+    progressPercent: Math.floor((verifiedDonationCount / next.minimumDonations) * 100)
+  };
+}
+
 function getDonorBadge(verifiedDonationCount) {
   const unlocked = getDonorAchievements(verifiedDonationCount)
     .filter(achievement => achievement.unlocked);
   return unlocked.length ? unlocked[unlocked.length - 1].name : "No badge yet";
 }
 
+function canAccessDonorResource(user, ownerUserId) {
+  const userId = String(user?.user_id ?? "");
+  const ownerId = String(ownerUserId ?? "");
+  return user?.role === "donor" &&
+    /^[1-9]\d*$/.test(userId) &&
+    userId === ownerId;
+}
+
+function isValidDonationReviewDecision(decision) {
+  return decision === "verified" || decision === "rejected";
+}
+
+function isDuplicateDonationConflict(error) {
+  return error?.code === "ER_DUP_ENTRY" &&
+    String(error.message || "").includes("uq_donation_history_donor_date");
+}
+
 function createCertificatePdf(certificate) {
   return new Promise((resolve, reject) => {
+    const achievement = certificate.achievement || "Verified LifeDrop Donation";
     const document = new PDFDocument({
       size: "A4",
       layout: "landscape",
       margin: 0,
+      compress: false,
       info: {
         Title: "LifeDrop Certificate of Appreciation",
-        Author: "LifeDrop"
+        Author: "LifeDrop",
+        Subject: `LifeDrop Blood Donor Portal; Certificate of Appreciation for ${certificate.donor_name}; Blood group: ${certificate.blood_group || "Not recorded"}; Donation date: ${certificate.donation_date}; Donation achievement: ${achievement}; Certificate ID: ${certificate.certificate_id}; Verified by an authorized LifeDrop administrator; Issued by LifeDrop on ${certificate.issued_date}`
       }
     });
     const chunks = [];
@@ -52,24 +95,29 @@ function createCertificatePdf(certificate) {
       .strokeColor("#e6a1aa")
       .stroke();
 
+    document.circle(width / 2, 91, 14).fill("#c6283d");
+    document.fillColor("#ffffff")
+      .font("Helvetica-Bold")
+      .fontSize(15)
+      .text("L", width / 2 - 5, 83, { width: 10, align: "center" });
     document.fillColor("#20232b")
       .font("Helvetica-Bold")
-      .fontSize(18)
-      .text("LifeDrop", 0, 76, { align: "center" });
+      .fontSize(17)
+      .text("LifeDrop Blood Donor Portal", 0, 108, { align: "center" });
     document.fillColor("#c6283d")
-      .fontSize(29)
-      .text("CERTIFICATE OF APPRECIATION", 60, 125, {
+      .fontSize(27)
+      .text("CERTIFICATE OF APPRECIATION", 60, 145, {
         align: "center",
         width: width - 120
       });
     document.fillColor("#555b66")
       .font("Helvetica")
       .fontSize(15)
-      .text("Presented with appreciation to", 0, 190, { align: "center" });
+      .text("Presented with appreciation to", 0, 198, { align: "center" });
     document.fillColor("#20232b")
       .font("Helvetica-Bold")
       .fontSize(30)
-      .text(certificate.donor_name, 60, 225, {
+      .text(certificate.donor_name, 60, 228, {
         align: "center",
         width: width - 120
       });
@@ -79,23 +127,29 @@ function createCertificatePdf(certificate) {
       .text(
         "Presented in appreciation of your voluntary contribution through blood donation and your commitment to supporting people in need. Thank you for being a lifesaver.",
         105,
-        285,
+        278,
         { align: "center", width: width - 210, lineGap: 5 }
       );
     document.fillColor("#20232b")
       .font("Helvetica-Bold")
       .fontSize(13)
-      .text(`Donation date: ${certificate.donation_date}`, 0, 365, { align: "center" });
+      .text(`Blood group: ${certificate.blood_group || "Not recorded"}`, 0, 344, { align: "center" });
+    document.text(`Donation date: ${certificate.donation_date}`, 0, 365, { align: "center" });
+    document.text(
+      `Donation achievement: ${achievement}`,
+      0,
+      386,
+      { align: "center" }
+    );
     document.fillColor("#555b66")
       .font("Helvetica")
       .fontSize(11)
-      .text(`Certificate ID: ${certificate.certificate_id}`, 0, 400, { align: "center" });
-    document.text(`Donation verification status: Verified · Issued by LifeDrop on ${certificate.issued_date}`, 0, 419, {
-      align: "center"
-    });
+      .text(`Certificate ID: ${certificate.certificate_id}`, 0, 415, { align: "center" });
+    document.text("Verified by an authorized LifeDrop administrator", 0, 434, { align: "center" });
+    document.text(`Issued by LifeDrop on ${certificate.issued_date}`, 0, 451, { align: "center" });
     document.fillColor("#737985")
       .fontSize(10)
-      .text("LifeDrop is the issuer of this project appreciation certificate. This is not a government-issued certificate.", 70, height - 86, {
+      .text("LifeDrop is the issuer of this project appreciation certificate. This is not a government-issued certificate.", 70, height - 66, {
         align: "center",
         width: width - 140
       });
@@ -105,7 +159,12 @@ function createCertificatePdf(certificate) {
 }
 
 module.exports = {
+  calculateDonationPoints,
+  canAccessDonorResource,
   createCertificatePdf,
   getDonorAchievements,
-  getDonorBadge
+  getDonorBadge,
+  getNextDonorAchievement,
+  isDuplicateDonationConflict,
+  isValidDonationReviewDecision
 };

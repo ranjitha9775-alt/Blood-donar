@@ -140,6 +140,9 @@
       </section>
       <section class="panel data-panel" id="donationManagement" aria-labelledby="donationManagementTitle">
         <div class="data-heading"><h2 id="donationManagementTitle">Record &amp; Review Blood Donations</h2><p class="muted">Enter the actual date a donor completed blood donation. Recording it starts the three-month lock and updates the next eligibility review date; it does not grant medical eligibility.</p></div>
+        <h3>Donor-reported donations awaiting review</h3>
+        <p class="message" id="reportedDonationMessage" aria-live="polite"></p>
+        <div class="table-scroll"><table><thead><tr><th>Donor</th><th>Blood group</th><th>Reported donation date</th><th>Reported at</th><th>Actions</th></tr></thead><tbody id="reportedDonationRows"><tr><td colspan="5">Loading reported donations…</td></tr></tbody></table></div>
         <form class="data-tools" id="donationForm">
           <div class="filter-field"><label for="donationDonor">Donor</label><select id="donationDonor" name="donor_id" required></select></div>
           <div class="filter-field"><label for="donationDate">Blood donated date (actual completion date)</label><input id="donationDate" name="donation_date" type="date" required></div>
@@ -147,6 +150,7 @@
           <button class="button" id="recordDonation" type="submit">Record and verify</button>
           <p class="message" id="donationMessage" aria-live="polite"></p>
         </form>
+        <p class="muted" id="donationDonorRewardsSummary" aria-live="polite"></p>
         <div class="table-scroll"><table><thead><tr><th>Donor</th><th>Blood group</th><th>Donation date</th><th>Interval months</th><th>Next interval date</th><th>Record status</th><th>Points awarded</th><th>Certificate ID</th><th>Recorded / verified by</th><th>Verified at</th><th>Notes</th><th>Actions</th></tr></thead><tbody id="donationRows"><tr><td colspan="12">Loading donation history…</td></tr></tbody></table></div>
         <h3>Donation date correction history</h3>
         <div class="table-scroll"><table><thead><tr><th>Donor</th><th>Donation record</th><th>Previous date</th><th>Corrected date</th><th>Corrected by</th><th>Correction time</th><th>Reason</th></tr></thead><tbody id="donationCorrectionRows"><tr><td colspan="7">Loading correction history…</td></tr></tbody></table></div>
