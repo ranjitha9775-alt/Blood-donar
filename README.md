@@ -4,9 +4,11 @@ LifeDrop is a student project demo. Donor availability, account profiles, donati
 
 ## Open the website
 
-[**Open LifeDrop on this computer**](http://localhost:3000)
+[**Open the deployed LifeDrop website**](https://blood-donar-3.onrender.com)
 
-This link works only when the LifeDrop server is running on your computer. It is not a public website URL; others cannot open your computer's `localhost` link. A public URL requires completing the hosting deployment below.
+[Open LifeDrop on this computer](http://localhost:3000)
+
+The Render link is the public website. The localhost link works only while the LifeDrop server is running on your computer.
 
 The shared desktop/mobile navigation links to Home, Donor Portal, Donor Eligibility, Blood Bank Portal, Patient Portal, Live Donor Search, Emergency Blood Request, Admin Portal, and Login / Register. Patient Portal and Live Donor Search open the patient dashboard; Emergency Blood Request opens its request form there. Signed-out portal visitors are sent to login and returned to their selected destination after successful login. A signed-in user whose role does not match the selected portal sees an explanation; the patient-required flow offers **Switch to Patient Account**, which logs out the current session before returning to login. Roles are never converted automatically. The Admin Portal uses its separate admin sign-in.
 
