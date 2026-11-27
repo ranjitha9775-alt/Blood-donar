@@ -78,6 +78,19 @@ function calculateDistanceKm(origin, destination) {
   return 6371 * 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine));
 }
 
+function getApproximateDistanceBand(distanceKm, radiusKm) {
+  if (!Number.isFinite(distanceKm) || distanceKm < 0 ||
+      !Number.isFinite(radiusKm) || radiusKm < 1 || distanceKm > radiusKm) {
+    throw new TypeError("A valid in-radius distance and search radius are required.");
+  }
+  const bandWidth = Math.max(10, Math.ceil(radiusKm / 15) * 5);
+  const lowerBound = Math.floor(distanceKm / bandWidth) * bandWidth;
+  const upperBound = Math.min(radiusKm, lowerBound + bandWidth);
+  return lowerBound === 0
+    ? `Within ${upperBound} km`
+    : `Approximately ${lowerBound}-${upperBound} km`;
+}
+
 function getSearchRadiusKm(value) {
   if (value === undefined || value === null || value === "") return DEFAULT_SEARCH_RADIUS_KM;
   const radius = Number(value);
@@ -92,6 +105,7 @@ module.exports = {
   decryptDonorCoordinates,
   deriveLocationEncryptionKey,
   encryptDonorCoordinates,
+  getApproximateDistanceBand,
   getSearchRadiusKm,
   isValidCoordinates
 };

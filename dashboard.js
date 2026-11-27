@@ -768,8 +768,8 @@ function getCurrentPatientRequestForDonor() {
     null;
 }
 
-async function confirmPatientDonor(requestId, donorUserId, button) {
-  if (!donorUserId) return;
+async function confirmPatientDonor(requestId, donorSelection, button) {
+  if (!donorSelection) return;
   if (!window.confirm(
     `Select this donor for emergency request ${requestId}? This does not confirm medical compatibility or eligibility. Coordinate with the hospital or blood bank.`
   )) return;
@@ -787,8 +787,8 @@ async function confirmPatientDonor(requestId, donorUserId, button) {
       {
         method: "POST",
         body: JSON.stringify({
-          donor_user_id: donorUserId,
-          ...(patientSearchCoordinates || {})
+          ...donorSelection,
+          ...(donorSelection.donor_contact_token ? patientSearchCoordinates || {} : {})
         })
       }
     );
@@ -1001,9 +1001,11 @@ async function searchPatientLiveDonors(event) {
       card.append(
         makeTextElement("h3", name),
         makeTextElement("p", `Blood group: ${donor.blood_group}`),
-        ...(Number.isFinite(donor.distance_km)
-          ? [makeTextElement("p", `Approximate distance: ${donor.distance_km} km`)]
-          : []),
+        ...(typeof donor.distance_band === "string"
+          ? [makeTextElement("p", `Approximate distance: ${donor.distance_band}`)]
+          : Number.isFinite(donor.distance_km)
+            ? [makeTextElement("p", `Approximate distance: ${donor.distance_km} km`)]
+            : []),
         makeTextElement("p", `City: ${donor.city}`),
         makeTextElement("p", `Area: ${areaValue}`),
         makeTextElement("p", `Phone: ${phone}`),
@@ -1023,7 +1025,8 @@ async function searchPatientLiveDonors(event) {
       if (request?.selected_donor_user_id) {
         card.append(makeTextElement(
           "p",
-          String(request.selected_donor_user_id) === String(donor.donor_user_id)
+          donor.donor_user_id &&
+            String(request.selected_donor_user_id) === String(donor.donor_user_id)
             ? `Selected for request ${request.request_id} · Donor Selected.`
             : `Request ${request.request_id} already has a donor selected.`
         ));
@@ -1051,7 +1054,10 @@ async function searchPatientLiveDonors(event) {
             }
             return;
           }
-          confirmPatientDonor(currentRequest.request_id, donor.donor_user_id, confirmButton);
+          const donorSelection = donor.contact_token
+            ? { donor_contact_token: donor.contact_token }
+            : { donor_user_id: donor.donor_user_id };
+          confirmPatientDonor(currentRequest.request_id, donorSelection, confirmButton);
         });
         card.append(confirmButton);
       }
@@ -1059,7 +1065,7 @@ async function searchPatientLiveDonors(event) {
     });
     results.replaceChildren(...cards);
     message.textContent = data.distance_available
-      ? `Showing ${cards.length} available nearby donor(s) within ${data.radius_km} km. Last refreshed ${formatDashboardDate(data.checked_at)}.`
+      ? `Showing ${cards.length} anonymous nearby match(es) within ${data.radius_km} km. Distances are broad bands; nearby results refresh every 10 minutes. Last refreshed ${formatDashboardDate(data.checked_at)}.`
       : `Showing ${cards.length} available city/area match(es). Last refreshed ${formatDashboardDate(data.checked_at)}.`;
   } catch (error) {
     if (searchId !== patientLiveAvailabilitySearchId) return;
@@ -1507,10 +1513,15 @@ async function loadDashboard() {
         }
       }, 15000);
       window.setInterval(() => {
-        if (hasPatientLiveAvailabilitySearchRun && !document.hidden) {
+        if (hasPatientLiveAvailabilitySearchRun && !patientSearchCoordinates && !document.hidden) {
           searchPatientLiveDonors();
         }
       }, 15000);
+      window.setInterval(() => {
+        if (hasPatientLiveAvailabilitySearchRun && patientSearchCoordinates && !document.hidden) {
+          searchPatientLiveDonors();
+        }
+      }, 10 * 60 * 1000);
     }
   } catch (error) {
     console.error("Dashboard login verification failed:", error);

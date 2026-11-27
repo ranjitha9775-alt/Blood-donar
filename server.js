@@ -31,9 +31,14 @@ const {
   calculateDistanceKm,
   decryptDonorCoordinates,
   encryptDonorCoordinates,
+  getApproximateDistanceBand,
   getSearchRadiusKm,
   isValidCoordinates
 } = require('./donor-location-utils');
+const {
+  createDonorContactToken,
+  getDonorContactTokenUserId
+} = require('./donor-contact-token-utils');
 const {
   calculateDonationPoints,
   canAccessDonorResource,
@@ -625,35 +630,6 @@ function normalizedLocationSql(column) {
   return `LOWER(TRIM(${expression}))`;
 }
 
-function createDonorContactToken(donorUserId, patientUserId) {
-  const payload = Buffer.from(JSON.stringify({
-    donorUserId: String(donorUserId),
-    patientUserId: String(patientUserId),
-    expiresAt: Date.now() + 10 * 60 * 1000
-  })).toString('base64url');
-  const signature = crypto.createHmac('sha256', signingSecret).update(payload).digest('base64url');
-  return `${payload}.${signature}`;
-}
-
-function getDonorContactTokenUserId(token, patientUserId) {
-  if (typeof token !== 'string' || token.length > 512) return null;
-  const [payload, signature] = token.split('.');
-  if (!payload || !signature) return null;
-  const expected = crypto.createHmac('sha256', signingSecret).update(payload).digest();
-  const actual = Buffer.from(signature, 'base64url');
-  if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) return null;
-  try {
-    const data = JSON.parse(Buffer.from(payload, 'base64url').toString());
-    return typeof data.donorUserId === 'string' && /^[1-9]\d{0,19}$/.test(data.donorUserId) &&
-      data.patientUserId === String(patientUserId) &&
-      Number.isSafeInteger(data.expiresAt) && data.expiresAt > Date.now()
-      ? data.donorUserId
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 function normalizeBloodGroup(value) {
   return typeof value === 'string' ? value.trim().replace(/[−–]/g, '-') : '';
 }
@@ -725,6 +701,33 @@ function rateLimit(maxRequests, windowMs) {
     if (clients.size > 10000) {
       for (const [ip, entry] of clients) {
         if (entry.resetAt <= now) clients.delete(ip);
+      }
+    }
+    next();
+  };
+}
+
+function rateLimitNearbySearch(maxRequests, windowMs) {
+  const accounts = new Map();
+  return (req, res, next) => {
+    if (req.query.latitude === undefined && req.query.longitude === undefined) {
+      return next();
+    }
+    const accountId = String(req.user.user_id);
+    const now = Date.now();
+    const account = accounts.get(accountId);
+    if (!account || account.resetAt <= now) {
+      accounts.set(accountId, { count: 1, resetAt: now + windowMs });
+    } else if (account.count >= maxRequests) {
+      return res.status(429).json({
+        message: 'Too many nearby searches. Please wait before searching again.'
+      });
+    } else {
+      account.count += 1;
+    }
+    if (accounts.size > 10000) {
+      for (const [id, entry] of accounts) {
+        if (entry.resetAt <= now) accounts.delete(id);
       }
     }
     next();
@@ -2407,7 +2410,7 @@ app.post('/api/blood-requests', rateLimit(5, 15 * 60 * 1000), requireDatabase, r
   const targetDonorToken = req.body?.target_donor_token;
   const targetDonorUserId = targetDonorToken == null || targetDonorToken === ''
     ? null
-    : getDonorContactTokenUserId(targetDonorToken, req.user.user_id);
+    : getDonorContactTokenUserId(targetDonorToken, req.user.user_id, signingSecret);
   const contactName = typeof req.body?.contact_name === 'string' && req.body.contact_name.trim()
     ? req.body.contact_name.trim()
     : req.user.full_name;
@@ -3857,19 +3860,31 @@ app.post('/api/my-emergency-requests/:requestId/confirm-donor', requireDatabase,
       return res.status(403).json({ message: 'Only the patient who created the request can select a donor for coordination.' });
     }
     const requestId = typeof req.params.requestId === 'string' ? req.params.requestId : '';
-    const donorUserId = String(req.body?.donor_user_id ?? '');
     const hasLatitude = req.body?.latitude !== undefined;
     const hasLongitude = req.body?.longitude !== undefined;
     const nearbySearch = hasLatitude && hasLongitude;
     const latitude = nearbySearch ? req.body.latitude : null;
     const longitude = nearbySearch ? req.body.longitude : null;
-    if (!/^[1-9]\d{0,19}$/.test(requestId) || !/^[1-9]\d{0,19}$/.test(donorUserId)) {
-      return res.status(400).json({ message: 'Choose a valid request and donor.' });
-    }
     if (hasLatitude !== hasLongitude ||
         (nearbySearch && (!isValidCoordinates(latitude, longitude) ||
           typeof latitude !== 'number' || typeof longitude !== 'number'))) {
       return res.status(400).json({ message: 'Choose a valid nearby search location.' });
+    }
+    const contactToken = req.body?.donor_contact_token;
+    const tokenDonorUserId = typeof contactToken === 'string'
+      ? getDonorContactTokenUserId(
+        contactToken,
+        req.user.user_id,
+        signingSecret,
+        nearbySearch ? { latitude, longitude } : null
+      )
+      : null;
+    const donorUserId = tokenDonorUserId || String(req.body?.donor_user_id ?? '');
+    if (!/^[1-9]\d{0,19}$/.test(requestId) ||
+        !/^[1-9]\d{0,19}$/.test(donorUserId) ||
+        (nearbySearch && !tokenDonorUserId) ||
+        (contactToken !== undefined && !tokenDonorUserId)) {
+      return res.status(400).json({ message: 'Choose a valid request and donor.' });
     }
 
     const connection = await db.getConnection();
@@ -8402,7 +8417,11 @@ app.get('/api/donors/search', requireDatabase, requireSession, rateLimit(30, 60 
           ...donor
         }) => ({
           ...donor,
-          contact_token: createDonorContactToken(donor_user_id, req.user.user_id)
+          contact_token: createDonorContactToken(
+            donor_user_id,
+            req.user.user_id,
+            signingSecret
+          )
         })),
       checked_at: new Date().toISOString(),
       search_area: [city, state, searchArea].filter(Boolean).join(', '),
@@ -8421,7 +8440,8 @@ app.get('/api/donors/search', requireDatabase, requireSession, rateLimit(30, 60 
   }
 });
 
-app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 * 1000), async (req, res) => {
+app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 * 1000),
+  rateLimitNearbySearch(10, 60 * 60 * 1000), async (req, res) => {
   if (req.user.role !== 'patient') {
     return res.status(403).json({ message: 'Patient accounts can search for available donors.' });
   }
@@ -8555,16 +8575,9 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
           donorCoordinates
         );
         if (distance <= DONOR_SEARCH_RADIUS_KM) {
-          matchingDonors.push({
-            ...donor,
-            distance_km: Math.round(distance)
-          });
+          matchingDonors.push({ ...donor, distance_km: distance });
         }
       }
-      matchingDonors.sort((first, second) =>
-        first.distance_km - second.distance_km ||
-        new Date(second.last_confirmed_at) - new Date(first.last_confirmed_at)
-      );
       matchingDonors = matchingDonors.slice(0, 25);
     }
     res.set('Cache-Control', 'no-store');
@@ -8631,15 +8644,36 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
         Object.entries(diagnostics[0]).map(([key, value]) => [key, Number(value)])
       );
     }
+    const responseDonors = nearbySearch
+      ? matchingDonors.map(donor => ({
+        name: null,
+        identity_consent: 0,
+        phone: null,
+        blood_group: donor.blood_group,
+        city: 'Nearby',
+        state: null,
+        place: null,
+        availability_status: donor.availability_status,
+        medical_clearance_status: donor.medical_clearance_status,
+        patient_availability_status: donor.patient_availability_status,
+        distance_band: getApproximateDistanceBand(donor.distance_km, DONOR_SEARCH_RADIUS_KM),
+        contact_token: createDonorContactToken(
+          donor.donor_user_id,
+          req.user.user_id,
+          signingSecret,
+          { latitude, longitude }
+        )
+      }))
+      : matchingDonors.map(({ location_coordinates_encrypted, ...donor }) => donor);
     res.json({
-      donors: matchingDonors.map(({ location_coordinates_encrypted, ...donor }) => donor),
+      donors: responseDonors,
       checked_at: new Date().toISOString(),
       search_diagnostics: searchDiagnostics,
       location_mode: nearbySearch ? 'nearby' : 'city_area',
       radius_km: nearbySearch ? DONOR_SEARCH_RADIUS_KM : null,
       distance_available: nearbySearch,
       location_precision: nearbySearch
-        ? 'Approximate distance rounded to the nearest kilometer; exact donor and patient coordinates are never returned or stored by the search.'
+        ? 'Distances use broad bands. Nearby results omit donor names, phone numbers, areas, and exact coordinates.'
         : 'City, state, and optionally registered area; no distance is calculated.'
     });
   } catch (error) {

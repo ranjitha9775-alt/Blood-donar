@@ -6,6 +6,7 @@ const {
   calculateDistanceKm,
   decryptDonorCoordinates,
   encryptDonorCoordinates,
+  getApproximateDistanceBand,
   getSearchRadiusKm,
   isValidCoordinates
 } = require("./donor-location-utils");
@@ -30,6 +31,14 @@ test("distance calculation reports approximate kilometers", () => {
     { latitude: 12.2958, longitude: 76.6394 }
   );
   assert.ok(distance > 125 && distance < 130);
+});
+
+test("nearby results use broad distance bands instead of exact distances", () => {
+  assert.equal(getApproximateDistanceBand(4.9, 25), "Within 10 km");
+  assert.equal(getApproximateDistanceBand(14.2, 25), "Approximately 10-20 km");
+  assert.equal(getApproximateDistanceBand(23, 25), "Approximately 20-25 km");
+  assert.equal(getApproximateDistanceBand(180, 200), "Approximately 140-200 km");
+  assert.throws(() => getApproximateDistanceBand(26, 25), TypeError);
 });
 
 test("nearby search radius has a default and a bounded configuration", () => {
