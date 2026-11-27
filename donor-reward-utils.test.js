@@ -6,41 +6,58 @@ const {
   calculateDonationPoints,
   canAccessDonorResource,
   createCertificatePdf,
+  DEFAULT_ACHIEVEMENTS,
   getDonorAchievements,
   getDonorBadge,
   getNextDonorAchievement,
   hasLegacyDonationPointsCheck,
   hasTieredDonationPointsCheck,
   isDuplicateDonationConflict,
-  isValidDonationReviewDecision
+  isValidDonationReviewDecision,
+  parseDonorAchievements
 } = require("./donor-reward-utils");
 
 test("donor badge follows verified donation thresholds", () => {
   assert.equal(getDonorBadge(0), "No badge yet");
-  assert.equal(getDonorBadge(1), "New Hero");
-  assert.equal(getDonorBadge(2), "Bronze Donor");
-  assert.equal(getDonorBadge(5), "Silver Donor");
-  assert.equal(getDonorBadge(10), "Gold Donor");
-  assert.equal(getDonorBadge(15), "Platinum Donor");
-  assert.equal(getDonorBadge(20), "Life Saver Champion");
-  assert.equal(getDonorBadge(24), "Life Saver Champion");
+  assert.equal(getDonorBadge(1), "Bronze");
+  assert.equal(getDonorBadge(3), "Silver");
+  assert.equal(getDonorBadge(5), "Gold");
+  assert.equal(getDonorBadge(10), "Platinum");
+  assert.equal(getDonorBadge(24), "Platinum");
 });
 
 test("achievements report each verified-donation milestone", () => {
   const achievements = getDonorAchievements(3);
   assert.deepEqual(
     achievements.map(achievement => achievement.unlocked),
-    [true, true, false, false, false, false]
+    [true, true, false, false]
   );
   assert.throws(() => getDonorAchievements(-1), TypeError);
   assert.deepEqual(getNextDonorAchievement(1), {
-    minimumDonations: 2,
-    name: "Bronze Donor",
+    minimumDonations: 3,
+    name: "Silver",
     unlocked: false,
-    donationsRemaining: 1,
-    progressPercent: 50
+    donationsRemaining: 2,
+    progressPercent: 33
   });
-  assert.equal(getNextDonorAchievement(20), null);
+  assert.equal(getNextDonorAchievement(10), null);
+  assert.deepEqual(DEFAULT_ACHIEVEMENTS.map(({ minimumDonations, name }) =>
+    [minimumDonations, name]), [
+    [1, "Bronze"],
+    [3, "Silver"],
+    [5, "Gold"],
+    [10, "Platinum"]
+  ]);
+});
+
+test("reward badge levels can be configured and invalid configurations fail", () => {
+  assert.deepEqual(parseDonorAchievements('[{"minimumDonations":2,"name":"Starter"}]'), [
+    { minimumDonations: 2, name: "Starter" }
+  ]);
+  assert.throws(() => parseDonorAchievements("invalid"), /valid JSON/);
+  assert.throws(() => parseDonorAchievements(
+    '[{"minimumDonations":2,"name":"A"},{"minimumDonations":2,"name":"B"}]'
+  ));
 });
 
 test("verified donation points increase by donation ordinal", () => {

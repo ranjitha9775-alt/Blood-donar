@@ -4,6 +4,9 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   addCalendarMonths,
+  addCalendarDays,
+  getDonationEligibilityDays,
+  getNextDonationReviewDate,
   getDonationEligibilityStatus,
   isValidDateOnly,
   isValidDonationDate
@@ -12,6 +15,16 @@ const {
 test("adds calendar months and clamps month-end dates", () => {
   assert.equal(addCalendarMonths("2024-11-30", 3), "2025-02-28");
   assert.equal(addCalendarMonths("2024-01-31", 1), "2024-02-29");
+});
+
+test("uses 90/120-day recovery intervals for the requested gender categories", () => {
+  assert.equal(getDonationEligibilityDays("Male"), 90);
+  assert.equal(getDonationEligibilityDays("Female"), 120);
+  assert.equal(getDonationEligibilityDays("Non-binary"), null);
+  assert.equal(getNextDonationReviewDate("2026-01-01", "Male"), "2026-04-01");
+  assert.equal(getNextDonationReviewDate("2026-01-01", "Female"), "2026-05-01");
+  assert.equal(getNextDonationReviewDate("2026-01-31", "Prefer not to say"), "2026-04-30");
+  assert.equal(addCalendarDays("2024-02-29", 90), "2024-05-29");
 });
 
 test("preserves valid days across leap years", () => {

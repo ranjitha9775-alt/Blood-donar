@@ -2,14 +2,45 @@
 
 const PDFDocument = require("pdfkit");
 
-const ACHIEVEMENTS = [
-  { minimumDonations: 1, name: "New Hero" },
-  { minimumDonations: 2, name: "Bronze Donor" },
-  { minimumDonations: 5, name: "Silver Donor" },
-  { minimumDonations: 10, name: "Gold Donor" },
-  { minimumDonations: 15, name: "Platinum Donor" },
-  { minimumDonations: 20, name: "Life Saver Champion" }
-];
+const DEFAULT_ACHIEVEMENTS = Object.freeze([
+  Object.freeze({ minimumDonations: 1, name: "Bronze" }),
+  Object.freeze({ minimumDonations: 3, name: "Silver" }),
+  Object.freeze({ minimumDonations: 5, name: "Gold" }),
+  Object.freeze({ minimumDonations: 10, name: "Platinum" })
+]);
+
+function parseDonorAchievements(value) {
+  if (value === undefined || value === null || value === "") {
+    return DEFAULT_ACHIEVEMENTS;
+  }
+  let achievements;
+  try {
+    achievements = JSON.parse(value);
+  } catch {
+    throw new Error("DONOR_REWARD_BADGES must be valid JSON.");
+  }
+  if (!Array.isArray(achievements) || achievements.length === 0 ||
+      achievements.some(achievement =>
+        !achievement ||
+        !Number.isSafeInteger(achievement.minimumDonations) ||
+        achievement.minimumDonations < 1 ||
+        typeof achievement.name !== "string" ||
+        !achievement.name.trim() ||
+        achievement.name.trim().length > 60) ||
+      achievements.some((achievement, index) =>
+        index > 0 &&
+        achievement.minimumDonations <= achievements[index - 1].minimumDonations)) {
+    throw new Error(
+      "DONOR_REWARD_BADGES must be a non-empty JSON array of ascending {minimumDonations, name} entries."
+    );
+  }
+  return achievements.map(achievement => ({
+    minimumDonations: achievement.minimumDonations,
+    name: achievement.name.trim()
+  }));
+}
+
+const ACHIEVEMENTS = parseDonorAchievements(process.env.DONOR_REWARD_BADGES);
 
 function calculateDonationPoints(verifiedDonationOrdinal) {
   if (!Number.isSafeInteger(verifiedDonationOrdinal) || verifiedDonationOrdinal < 1) {
@@ -22,11 +53,11 @@ function calculateDonationPoints(verifiedDonationOrdinal) {
   return points;
 }
 
-function getDonorAchievements(verifiedDonationCount) {
+function getDonorAchievements(verifiedDonationCount, achievements = ACHIEVEMENTS) {
   if (!Number.isSafeInteger(verifiedDonationCount) || verifiedDonationCount < 0) {
     throw new TypeError("Verified donation count must be a non-negative safe integer.");
   }
-  return ACHIEVEMENTS.map(achievement => ({
+  return achievements.map(achievement => ({
     ...achievement,
     unlocked: verifiedDonationCount >= achievement.minimumDonations
   }));
@@ -188,11 +219,13 @@ module.exports = {
   calculateDonationPoints,
   canAccessDonorResource,
   createCertificatePdf,
+  DEFAULT_ACHIEVEMENTS,
   getDonorAchievements,
   getDonorBadge,
   getNextDonorAchievement,
   hasLegacyDonationPointsCheck,
   hasTieredDonationPointsCheck,
   isDuplicateDonationConflict,
-  isValidDonationReviewDecision
+  isValidDonationReviewDecision,
+  parseDonorAchievements
 };

@@ -85,6 +85,11 @@
           </div>
           <button id="refreshLiveDonorsButton" type="button">Refresh availability</button>
         </div>
+        <div class="links">
+          <button id="useNearbyLocationButton" type="button">Use my current location for this search</button>
+          <button id="useCityAreaButton" class="button-secondary" type="button">Use city / area instead</button>
+        </div>
+        <p class="muted">Browser location is requested only when you choose the nearby-search button. It is sent for this search only, is not saved to your account, and results show approximate distance only. Donors must have opted in to encrypted location sharing; city and area matching remains available as a fallback.</p>
         <p class="message" id="liveDonorAvailabilityMessage" aria-live="polite">Choose a blood group and location to see live availability.</p>
         <div id="liveDonorAvailabilityResults" aria-live="polite"></div>
       </section>

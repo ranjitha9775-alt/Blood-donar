@@ -101,7 +101,7 @@
       <p class="muted" id="donationEligibilitySummary" aria-live="polite">Loading eligibility status…</p>
       <a class="button-secondary" href="/donor-eligibility.html">Donor Eligibility Portal</a>
       <div id="donationHistoryRows" aria-live="polite"></div>
-      <p class="safety">The three-calendar-month waiting period is not a medical eligibility decision. A qualified medical professional must confirm eligibility before matching resumes.</p>
+      <p class="safety">The recovery waiting period is not a medical eligibility decision. A qualified medical professional must confirm eligibility before matching resumes.</p>
     </section>
 
     <section class="card" id="donorRewardsCard" aria-labelledby="donorRewardsTitle" hidden>
@@ -141,6 +141,12 @@
         <button type="submit" id="saveProfileLocation">Save profile location</button>
         <p class="message" id="profileLocationMessage" aria-live="polite"></p>
       </form>
+      <h3>Optional nearby-search location</h3>
+      <p class="muted">Share your current location only if you choose. LifeDrop encrypts it in MySQL and uses it to calculate an approximate distance for patient searches. Exact coordinates are never shown to patients. Location sharing is optional, expires from matching after 7 days unless refreshed, and can be withdrawn at any time.</p>
+      <label class="consent"><input id="nearbyLocationConsent" type="checkbox"><span>I explicitly consent to storing my encrypted current location for nearby donor matching.</span></label>
+      <button id="saveNearbyLocation" type="button">Share current location</button>
+      <button id="removeNearbyLocation" class="button-secondary" type="button">Remove stored location</button>
+      <p class="message" id="nearbyLocationMessage" aria-live="polite">Nearby location sharing is optional.</p>
     </section>
 
     <section class="card" id="availabilityCard" aria-labelledby="availabilityTitle" hidden>
@@ -204,10 +210,15 @@
         <div class="field"><label for="weightKg">Weight (kg)</label><input id="weightKg" name="weightKg" type="number" min="0.01" max="500" step="0.01" required></div>
         <div class="field"><label for="systolic">Blood pressure systolic (mmHg)</label><input id="systolic" name="systolic" type="number" min="1" max="999" step="1" required></div>
         <div class="field"><label for="diastolic">Blood pressure diastolic (mmHg)</label><input id="diastolic" name="diastolic" type="number" min="1" max="999" step="1" required></div>
+        <div class="field"><label for="haemoglobin">Haemoglobin (g/dL, optional)</label><input id="haemoglobin" name="haemoglobin" type="number" min="0.1" max="30" step="0.1"></div>
+        <div class="field"><label for="diabetesDeclaration">Do you have diabetes?</label><select id="diabetesDeclaration" name="diabetesDeclaration" required><option value="">Choose</option><option value="yes">Yes</option><option value="no">No</option><option value="not_sure">Not sure</option></select></div>
+        <div class="field"><label for="allergiesDeclaration">Do you have any allergies?</label><select id="allergiesDeclaration" name="allergiesDeclaration" required><option value="">Choose</option><option value="yes">Yes</option><option value="no">No</option><option value="not_sure">Not sure</option></select></div>
+        <div class="field"><label for="allergiesDetails">Allergies (optional details)</label><textarea id="allergiesDetails" name="allergiesDetails" maxlength="1000"></textarea></div>
         <div class="field"><label for="healthConditions">Relevant health conditions or medical history</label><textarea id="healthConditions" name="healthConditions" maxlength="1000"></textarea></div>
         <div class="field"><label for="temporaryIllness">Temporary illness or other screening information</label><textarea id="temporaryIllness" name="temporaryIllness" maxlength="1000"></textarea></div>
         <div class="field"><label for="previouslyDeferred">Have you previously been deferred from donating?</label><select id="previouslyDeferred" name="previouslyDeferred" required><option value="">Choose</option><option value="yes">Yes</option><option value="no">No</option><option value="not_sure">Not sure</option></select></div>
         <div class="field"><label for="screeningLastDonationDate">Last donation date (optional)</label><input id="screeningLastDonationDate" name="screeningLastDonationDate" type="date"></div>
+        <label class="consent"><input id="healthDeclaration" name="healthDeclaration" type="checkbox" required><span>I declare that these health details are accurate to the best of my knowledge. This self-report does not determine my eligibility; qualified medical staff make that decision.</span></label>
         <label class="consent"><input id="healthDataConsent" name="healthDataConsent" type="checkbox" required><span>I consent to LifeDrop collecting and using these health details for donor screening. They are private and visible only to me and authorized blood-bank personnel. Qualified medical staff make the final eligibility decision.</span></label>
         <button type="submit" id="submitHealthScreening">Submit screening for review</button>
         <p class="message" id="healthScreeningMessage" aria-live="polite"></p>

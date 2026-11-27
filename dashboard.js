@@ -9,6 +9,7 @@ let patientRequestSubmissionInProgress = false;
 let hasPatientDonorSearchRun = false;
 let hasPatientLiveAvailabilitySearchRun = false;
 let patientBloodRequests = [];
+let patientSearchCoordinates = null;
 
 async function requestJson(url, options = {}) {
   const response = await fetch(url, {
@@ -54,6 +55,87 @@ function makeTextElement(tag, text, className = "") {
   element.textContent = text;
   if (className) element.className = className;
   return element;
+}
+
+function getBrowserCoordinates() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) {
+      reject(new Error("This browser does not support location access. Use city and area matching instead."));
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      position => resolve({
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude
+      }),
+      error => reject(new Error(
+        error.code === error.PERMISSION_DENIED
+          ? "Location permission was denied. You can continue with city and area matching."
+          : "Could not read your current location. You can continue with city and area matching."
+      )),
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+    );
+  });
+}
+
+async function loadDonorLocationSharing() {
+  const consent = document.getElementById("nearbyLocationConsent");
+  const message = document.getElementById("nearbyLocationMessage");
+  try {
+    const data = await requestJson("/api/donor/location-consent", { cache: "no-store" });
+    consent.checked = data.enabled;
+    message.textContent = data.enabled
+      ? `Encrypted nearby location sharing is enabled. Last refreshed ${formatDashboardDate(data.updated_at)}.`
+      : "Nearby location sharing is disabled.";
+  } catch (error) {
+    console.error("Donor location-sharing status could not be loaded:", error);
+    message.textContent = error.message;
+  }
+}
+
+async function saveDonorNearbyLocation() {
+  const consent = document.getElementById("nearbyLocationConsent");
+  const button = document.getElementById("saveNearbyLocation");
+  const message = document.getElementById("nearbyLocationMessage");
+  if (!consent.checked) {
+    message.textContent = "Select the explicit location consent checkbox before sharing.";
+    return;
+  }
+  button.disabled = true;
+  message.textContent = "Requesting your current location…";
+  try {
+    const coordinates = await getBrowserCoordinates();
+    const result = await requestJson("/api/donor/location-consent", {
+      method: "PATCH",
+      body: JSON.stringify({ enabled: true, ...coordinates })
+    });
+    message.textContent = result.message;
+  } catch (error) {
+    console.error("Donor nearby location could not be saved:", error);
+    message.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function removeDonorNearbyLocation() {
+  const button = document.getElementById("removeNearbyLocation");
+  const consent = document.getElementById("nearbyLocationConsent");
+  const message = document.getElementById("nearbyLocationMessage");
+  button.disabled = true;
+  try {
+    const result = await requestJson("/api/donor/location-consent", {
+      method: "PATCH",
+      body: JSON.stringify({ enabled: false })
+    });
+    consent.checked = false;
+    message.textContent = result.message;
+  } catch (error) {
+    console.error("Donor nearby location could not be removed:", error);
+    message.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function getPatientRequestStatusLabel(status) {
@@ -265,7 +347,7 @@ async function loadDonorRewards() {
           makeTextElement("strong", `Certificate ${certificate.certificate_id}`),
           makeTextElement(
             "p",
-            `Verified donation on ${formatEligibilityDate(certificate.donation_date)} · Blood group ${certificate.blood_group || "Not recorded"} · Issued by ${certificate.issuer}`
+            `${certificate.donor_name} · Donation date ${formatEligibilityDate(certificate.donation_date)} · Blood group ${certificate.blood_group || "Not recorded"} · Verification status: Verified · Issued by ${certificate.issuer}`
           )
         );
         const download = document.createElement("a");
@@ -378,6 +460,8 @@ async function loadDonorHealthScreening() {
       ["recent_illness", "recentIllness"],
       ["taking_medication", "takingMedication"],
       ["receiving_treatment", "receivingTreatment"],
+      ["diabetes_declaration", "diabetesDeclaration"],
+      ["allergies_declaration", "allergiesDeclaration"],
       ["previously_deferred", "previouslyDeferred"]
     ]) {
       form.querySelector(`#${id}`).value = screening.responses?.[key] || "";
@@ -387,9 +471,12 @@ async function loadDonorHealthScreening() {
     form.elements.weightKg.value = screening.responses?.weight_kg ?? "";
     form.elements.systolic.value = screening.responses?.blood_pressure_systolic_mmhg ?? "";
     form.elements.diastolic.value = screening.responses?.blood_pressure_diastolic_mmhg ?? "";
+    form.elements.haemoglobin.value = screening.responses?.haemoglobin_g_dl ?? "";
+    form.elements.allergiesDetails.value = screening.responses?.allergies_details || "";
     form.elements.healthConditions.value = screening.responses?.health_conditions || "";
     form.elements.temporaryIllness.value = screening.responses?.temporary_illness || "";
     form.elements.healthDataConsent.checked = Boolean(screening.health_data_consent_at);
+    form.elements.healthDeclaration.checked = Boolean(screening.responses?.health_declaration);
     if (screening.review_notes) message.textContent = `Reviewer note: ${screening.review_notes}`;
   } catch (error) {
     console.error("Donor health screening could not be loaded:", error);
@@ -416,6 +503,10 @@ async function submitDonorHealthScreening(event) {
           taking_medication: form.elements.takingMedication.value,
           medication_name: form.elements.medicationName.value.trim(),
           receiving_treatment: form.elements.receivingTreatment.value,
+          haemoglobin_g_dl: form.elements.haemoglobin.value,
+          diabetes_declaration: form.elements.diabetesDeclaration.value,
+          allergies_declaration: form.elements.allergiesDeclaration.value,
+          allergies_details: form.elements.allergiesDetails.value.trim(),
           weight_kg: form.elements.weightKg.value,
           blood_pressure_systolic: form.elements.systolic.value,
           blood_pressure_diastolic: form.elements.diastolic.value,
@@ -424,6 +515,7 @@ async function submitDonorHealthScreening(event) {
           additional_info: "",
           previously_deferred: form.elements.previouslyDeferred.value,
           last_donation_date: form.elements.screeningLastDonationDate.value,
+          health_declaration: form.elements.healthDeclaration.checked,
           health_data_consent: form.elements.healthDataConsent.checked
         }
       })
@@ -664,8 +756,9 @@ function getCurrentPatientRequestForDonor() {
   const state = document.getElementById("searchState").value.trim().replace(/\s+/g, " ").toLowerCase();
   const matchingRequests = patientBloodRequests.filter(request =>
     String(request.blood_group || "").toUpperCase() === bloodGroup &&
-    String(request.city || "").trim().replace(/\s+/g, " ").toLowerCase() === city &&
-    (!state || String(request.state || "").trim().replace(/\s+/g, " ").toLowerCase() === state) &&
+    (patientSearchCoordinates ||
+      (String(request.city || "").trim().replace(/\s+/g, " ").toLowerCase() === city &&
+       (!state || String(request.state || "").trim().replace(/\s+/g, " ").toLowerCase() === state))) &&
     !["fulfilled", "cancelled"].includes(
       String(request.request_status || "").toLowerCase()
     )
@@ -693,7 +786,10 @@ async function confirmPatientDonor(requestId, donorUserId, button) {
       `/api/my-emergency-requests/${encodeURIComponent(requestId)}/confirm-donor`,
       {
         method: "POST",
-        body: JSON.stringify({ donor_user_id: donorUserId })
+        body: JSON.stringify({
+          donor_user_id: donorUserId,
+          ...(patientSearchCoordinates || {})
+        })
       }
     );
     await loadPatientResponses();
@@ -870,13 +966,19 @@ async function searchPatientLiveDonors(event) {
   const state = document.getElementById("searchState").value.trim().replace(/\s+/g, " ");
   if (area) params.set("area", area);
   if (state) params.set("state", state);
+  if (patientSearchCoordinates) {
+    params.set("latitude", String(patientSearchCoordinates.latitude));
+    params.set("longitude", String(patientSearchCoordinates.longitude));
+  }
 
   try {
     const data = await requestJson(`/api/availability?${params}`, { cache: "no-store" });
     if (searchId !== patientLiveAvailabilitySearchId) return;
     if (!data.donors.length) {
       results.replaceChildren();
-      message.textContent = "No available donors found for your selected blood group and location.";
+      message.textContent = data.distance_available
+        ? `No opted-in, eligible donors were found within ${data.radius_km} km. Use city/area matching or refresh later.`
+        : "No available donors found for your selected blood group and city/area.";
       document.getElementById("requestBlood").value = document.getElementById("searchBloodGroup").value;
       document.getElementById("requestCity").value = document.getElementById("searchCity").value.trim();
       document.getElementById("requestDistrict").value = document.getElementById("searchArea").value.trim() ||
@@ -899,6 +1001,9 @@ async function searchPatientLiveDonors(event) {
       card.append(
         makeTextElement("h3", name),
         makeTextElement("p", `Blood group: ${donor.blood_group}`),
+        ...(Number.isFinite(donor.distance_km)
+          ? [makeTextElement("p", `Approximate distance: ${donor.distance_km} km`)]
+          : []),
         makeTextElement("p", `City: ${donor.city}`),
         makeTextElement("p", `Area: ${areaValue}`),
         makeTextElement("p", `Phone: ${phone}`),
@@ -953,7 +1058,9 @@ async function searchPatientLiveDonors(event) {
       return card;
     });
     results.replaceChildren(...cards);
-    message.textContent = `Showing ${cards.length} available donor(s). Last refreshed ${formatDashboardDate(data.checked_at)}.`;
+    message.textContent = data.distance_available
+      ? `Showing ${cards.length} available nearby donor(s) within ${data.radius_km} km. Last refreshed ${formatDashboardDate(data.checked_at)}.`
+      : `Showing ${cards.length} available city/area match(es). Last refreshed ${formatDashboardDate(data.checked_at)}.`;
   } catch (error) {
     if (searchId !== patientLiveAvailabilitySearchId) return;
     console.error("Live donor availability could not be loaded:", error);
@@ -1297,6 +1404,9 @@ async function loadDashboard() {
       locationForm.elements.state.value = user.state || "";
       locationForm.elements.place.value = user.place || "";
       locationForm.addEventListener("submit", saveDonorProfileLocation);
+      document.getElementById("saveNearbyLocation").addEventListener("click", saveDonorNearbyLocation);
+      document.getElementById("removeNearbyLocation").addEventListener("click", removeDonorNearbyLocation);
+      await loadDonorLocationSharing();
       await loadDonorAvailability();
       document.getElementById("donationHistoryCard").hidden = false;
       await loadDonorDonationHistory();
@@ -1338,6 +1448,27 @@ async function loadDashboard() {
       document.getElementById("patientDonorSearchForm").addEventListener("submit", searchPatientDonors);
       document.getElementById("patientDonorSearchForm").addEventListener("submit", searchPatientLiveDonors);
       document.getElementById("refreshLiveDonorsButton").addEventListener("click", searchPatientLiveDonors);
+      document.getElementById("useNearbyLocationButton").addEventListener("click", async event => {
+        const button = event.currentTarget;
+        const message = document.getElementById("liveDonorAvailabilityMessage");
+        button.disabled = true;
+        message.textContent = "Requesting permission to use your current location for this search…";
+        try {
+          patientSearchCoordinates = await getBrowserCoordinates();
+          await searchPatientLiveDonors();
+        } catch (error) {
+          patientSearchCoordinates = null;
+          message.textContent = error.message;
+        } finally {
+          button.disabled = false;
+        }
+      });
+      document.getElementById("useCityAreaButton").addEventListener("click", async () => {
+        patientSearchCoordinates = null;
+        document.getElementById("liveDonorAvailabilityMessage").textContent =
+          "Using registered city and area matching.";
+        await searchPatientLiveDonors();
+      });
       ["searchCity", "searchArea", "searchState", "searchBloodGroup"].forEach(id => {
         document.getElementById(id).addEventListener("change", searchPatientLiveDonors);
       });
@@ -1400,11 +1531,11 @@ async function saveDonorProfileLocation(event) {
   try {
     const result = await requestJson("/api/donor/profile-location", {
       method: "PATCH",
-      body: {
+      body: JSON.stringify({
         city: form.elements.city.value.trim(),
         state: form.elements.state.value.trim(),
         place: form.elements.place.value.trim()
-      }
+      })
     });
     dashboardUser = { ...dashboardUser, ...result.location };
     message.textContent = "Your registered location was saved. Patient search will use this city and area when you opt in.";

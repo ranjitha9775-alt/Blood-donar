@@ -6,7 +6,8 @@ const mysql = require('mysql2/promise');
 const crypto = require('node:crypto');
 const bcrypt = require('bcryptjs');
 const {
-  addCalendarMonths,
+  getDonationEligibilityDays,
+  getNextDonationReviewDate,
   isValidDateOnly: isValidDateOnlyValue,
   isValidDonationDate
 } = require('./donation-date');
@@ -26,6 +27,13 @@ const {
   normalizeAvailabilityState
 } = require('./availability-utils');
 const { calculateStock, getStockStatus, isStockFreshForUtcDate } = require('./stock-utils');
+const {
+  calculateDistanceKm,
+  decryptDonorCoordinates,
+  encryptDonorCoordinates,
+  getSearchRadiusKm,
+  isValidCoordinates
+} = require('./donor-location-utils');
 const {
   calculateDonationPoints,
   canAccessDonorResource,
@@ -82,6 +90,7 @@ const DONOR_NAME_SQL = "COALESCE(NULLIF(TRIM(u.full_name), ''), NULLIF(TRIM(d.fu
 const DONOR_PHONE_SQL = "COALESCE(NULLIF(TRIM(u.phone), ''), NULLIF(TRIM(d.phone), ''))";
 const AVAILABILITY_HOURS = 42;
 const DONATION_ELIGIBILITY_MONTHS = 3;
+const DONOR_SEARCH_RADIUS_KM = getSearchRadiusKm(process.env.DONOR_SEARCH_RADIUS_KM);
 
 async function saveInAppNotification(executor, notification) {
   const payload = createNotificationPayload(notification);
@@ -96,7 +105,6 @@ async function saveInAppNotification(executor, notification) {
       payload.dedupe_key]
   );
 }
-
 async function saveAdminNotifications(executor, notification) {
   const payload = createNotificationPayload({ ...notification, recipientAdminId: 1 });
   if (!payload) throw new Error('Invalid admin in-app notification payload.');
@@ -141,6 +149,27 @@ async function issueVerifiedDonationReward(executor, donation) {
     [donation.donation_id]
   );
   if (!reward) throw new Error('Verified donation reward was not persisted.');
+  await saveInAppNotification(executor, {
+    recipientUserId: donation.donor_user_id,
+    title: 'Donation verified',
+    message: `Your donation dated ${donation.donation_date} was verified by an administrator.`,
+    type: 'donation_verified',
+    dedupeKey: `donation-verified:${donation.donation_id}`
+  });
+  await saveInAppNotification(executor, {
+    recipientUserId: donation.donor_user_id,
+    title: 'Reward points awarded',
+    message: `${Number(reward.points)} reward points were awarded for your verified donation dated ${donation.donation_date}.`,
+    type: 'reward_points_awarded',
+    dedupeKey: `donation-reward:${donation.donation_id}`
+  });
+  await saveInAppNotification(executor, {
+    recipientUserId: donation.donor_user_id,
+    title: 'Donation certificate available',
+    message: `Your certificate ${certificateId} is ready to download from My Rewards & Achievements.`,
+    type: 'certificate_available',
+    dedupeKey: `donation-certificate:${donation.donation_id}`
+  });
   return { certificateId, pointsAwarded: Number(reward.points) };
 }
 
@@ -216,16 +245,26 @@ const DONOR_LATEST_PENDING_DONATION_SQL = `(SELECT report.donation_date
   ORDER BY report.reported_at DESC, report.report_id DESC
   LIMIT 1)`;
 const DONOR_EFFECTIVE_LAST_DONATION_SQL = DONOR_LATEST_VERIFIED_DONATION_SQL;
-const DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL = `CASE
-  WHEN ${DONOR_EFFECTIVE_LAST_DONATION_SQL} IS NULL THEN NULL
-  ELSE DATE_ADD(${DONOR_EFFECTIVE_LAST_DONATION_SQL}, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)
-END`;
+const DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL = `(SELECT dh.next_eligible_date
+  FROM donor_donation_history dh
+  WHERE dh.donor_user_id = d.user_id AND dh.verification_status = 'verified'
+  ORDER BY dh.donation_date DESC, dh.donation_id DESC
+  LIMIT 1)`;
 const DONOR_REPORTED_LAST_DONATION_SQL =
   `COALESCE(${DONOR_LATEST_PENDING_DONATION_SQL}, ${DONOR_EFFECTIVE_LAST_DONATION_SQL},
     d.last_donation_date)`;
 const DONOR_REPORTED_NEXT_ELIGIBLE_SQL = `CASE
   WHEN ${DONOR_REPORTED_LAST_DONATION_SQL} IS NULL THEN NULL
-  ELSE DATE_ADD(${DONOR_REPORTED_LAST_DONATION_SQL}, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)
+  WHEN ${DONOR_LATEST_PENDING_DONATION_SQL} IS NOT NULL THEN
+    CASE
+      WHEN d.gender = 'Male' THEN DATE_ADD(${DONOR_LATEST_PENDING_DONATION_SQL}, INTERVAL 90 DAY)
+      WHEN d.gender = 'Female' THEN DATE_ADD(${DONOR_LATEST_PENDING_DONATION_SQL}, INTERVAL 120 DAY)
+      ELSE DATE_ADD(${DONOR_LATEST_PENDING_DONATION_SQL}, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)
+    END
+  WHEN ${DONOR_EFFECTIVE_LAST_DONATION_SQL} IS NOT NULL THEN ${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL}
+  WHEN d.gender = 'Male' THEN DATE_ADD(d.last_donation_date, INTERVAL 90 DAY)
+  WHEN d.gender = 'Female' THEN DATE_ADD(d.last_donation_date, INTERVAL 120 DAY)
+  ELSE DATE_ADD(d.last_donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH)
 END`;
 const DONOR_COOLDOWN_CLEAR_SQL = `(
   ${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL} IS NULL
@@ -1089,6 +1128,15 @@ async function initializeDonationCoordinationSchema(userIdType, requestIdType) {
   await ensureColumn('donors', 'eligible_for_review_at', 'DATE NULL');
   await ensureColumn('donors', 'availability_unavailable_reason', 'VARCHAR(32) NULL AFTER availability_status');
   await ensureColumn('donors', 'availability_return_at', 'DATETIME NULL AFTER availability_unavailable_reason');
+  await ensureColumn('donors', 'location_coordinates_encrypted', 'TEXT NULL');
+  await ensureColumn('donors', 'location_consent_at', 'DATETIME NULL');
+  await ensureColumn('donors', 'location_coordinates_updated_at', 'DATETIME NULL');
+  const [locationIndexes] = await db.query('SHOW INDEX FROM donors');
+  if (!locationIndexes.some(index => index.Key_name === 'idx_donor_location_consent')) {
+    await db.query(
+      'CREATE INDEX idx_donor_location_consent ON donors (location_consent_at, location_coordinates_updated_at)'
+    );
+  }
   await ensureColumn('donor_health_screenings', 'health_data_consent_at', 'DATETIME NULL AFTER review_notes');
   await ensureColumn('donor_health_screenings', 'form_version', 'VARCHAR(20) NULL AFTER health_data_consent_at');
   await ensureColumn('blood_requests', 'component', "ENUM('whole_blood', 'red_cells', 'platelets', 'plasma') NOT NULL DEFAULT 'whole_blood' AFTER blood_group");
@@ -1121,6 +1169,7 @@ async function initializeDonationCoordinationSchema(userIdType, requestIdType) {
       donor_user_id ${userIdType} NOT NULL,
       donation_date DATE NOT NULL,
       eligibility_interval_months SMALLINT UNSIGNED NOT NULL DEFAULT 3,
+      eligibility_interval_days SMALLINT UNSIGNED NULL,
       next_eligible_date DATE NOT NULL,
       verification_status ENUM('verified', 'rejected') NOT NULL DEFAULT 'verified',
       recorded_by_admin_username VARCHAR(80) NOT NULL,
@@ -1134,6 +1183,28 @@ async function initializeDonationCoordinationSchema(userIdType, requestIdType) {
       CONSTRAINT fk_donation_history_donor FOREIGN KEY (donor_user_id)
         REFERENCES users (user_id) ON DELETE RESTRICT
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
+  );
+  await ensureColumn(
+    'donor_donation_history',
+    'eligibility_interval_days',
+    'SMALLINT UNSIGNED NULL AFTER eligibility_interval_months'
+  );
+  await db.query(
+    `UPDATE donor_donation_history dh
+     JOIN donors d ON d.user_id = dh.donor_user_id
+     SET dh.eligibility_interval_days = CASE
+           WHEN d.gender = 'Male' THEN 90
+           WHEN d.gender = 'Female' THEN 120
+           ELSE NULL
+         END,
+         dh.next_eligible_date = CASE
+           WHEN d.gender = 'Male' THEN DATE_ADD(dh.donation_date, INTERVAL 90 DAY)
+           WHEN d.gender = 'Female' THEN DATE_ADD(dh.donation_date, INTERVAL 120 DAY)
+           ELSE dh.next_eligible_date
+         END
+     WHERE dh.verification_status = 'verified'
+       AND dh.eligibility_interval_days IS NULL
+       AND d.gender IN ('Male', 'Female')`
   );
   const [donationHistoryIndexes] = await db.query('SHOW INDEX FROM donor_donation_history');
   if (!donationHistoryIndexes.some(index => index.Key_name === 'uq_donation_history_donor_date')) {
@@ -3102,7 +3173,7 @@ async function createDonorReminderNotifications(userId) {
     `INSERT IGNORE INTO in_app_notifications
        (recipient_user_id, title, message, notification_type, dedupe_key, created_at)
      SELECT d.user_id, 'Eligibility review is approaching',
-            'Your three-calendar-month waiting period is approaching its review date. This reminder is informational; qualified staff must determine eligibility.',
+            'Your recovery waiting period is approaching its review date. This reminder is informational; qualified staff must determine eligibility.',
             'eligibility_review_approaching',
             CONCAT('eligibility-review-upcoming:', d.user_id, ':',
               DATE_FORMAT(${DONOR_REPORTED_NEXT_ELIGIBLE_SQL}, '%Y-%m-%d')),
@@ -3120,7 +3191,7 @@ async function createDonorReminderNotifications(userId) {
     `INSERT IGNORE INTO in_app_notifications
        (recipient_user_id, title, message, notification_type, dedupe_key, created_at)
      SELECT d.user_id, 'Waiting period ended — review required',
-            'Your three-calendar-month waiting period has ended. Open the Donor Eligibility Portal to request qualified staff review. Any reported donation date must be verified before eligibility can be confirmed.',
+            'Your recovery waiting period has ended. Open the Donor Eligibility Portal to request qualified staff review. Any reported donation date must be verified before eligibility can be confirmed.',
             'eligibility_review_due',
             CONCAT('eligibility-review-due:', d.user_id, ':',
               DATE_FORMAT(${DONOR_REPORTED_NEXT_ELIGIBLE_SQL}, '%Y-%m-%d')),
@@ -3787,8 +3858,18 @@ app.post('/api/my-emergency-requests/:requestId/confirm-donor', requireDatabase,
     }
     const requestId = typeof req.params.requestId === 'string' ? req.params.requestId : '';
     const donorUserId = String(req.body?.donor_user_id ?? '');
+    const hasLatitude = req.body?.latitude !== undefined;
+    const hasLongitude = req.body?.longitude !== undefined;
+    const nearbySearch = hasLatitude && hasLongitude;
+    const latitude = nearbySearch ? req.body.latitude : null;
+    const longitude = nearbySearch ? req.body.longitude : null;
     if (!/^[1-9]\d{0,19}$/.test(requestId) || !/^[1-9]\d{0,19}$/.test(donorUserId)) {
       return res.status(400).json({ message: 'Choose a valid request and donor.' });
+    }
+    if (hasLatitude !== hasLongitude ||
+        (nearbySearch && (!isValidCoordinates(latitude, longitude) ||
+          typeof latitude !== 'number' || typeof longitude !== 'number'))) {
+      return res.status(400).json({ message: 'Choose a valid nearby search location.' });
     }
 
     const connection = await db.getConnection();
@@ -3828,13 +3909,13 @@ app.post('/api/my-emergency-requests/:requestId/confirm-donor', requireDatabase,
 
       const compatibleBloodGroups = getCompatibleDonorBloodGroups(request.blood_group);
       const [[candidate]] = await connection.execute(
-        `SELECT d.user_id
+        `SELECT d.user_id, d.location_coordinates_encrypted
          FROM donors d
          JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'
          WHERE d.user_id = ?
            AND d.blood_group IN (${compatibleBloodGroups.map(() => '?').join(', ')})
-           AND ${normalizedLocationSql(DONOR_CITY_SQL)} = LOWER(?)
-           AND ${normalizedLocationSql(DONOR_STATE_SQL)} = LOWER(?)
+           AND (? = 1 OR ${normalizedLocationSql(DONOR_CITY_SQL)} = LOWER(?))
+           AND (? = 1 OR ${normalizedLocationSql(DONOR_STATE_SQL)} = LOWER(?))
            AND d.available = 1
            AND d.availability_status = 'available'
            AND d.public_contact_consent = 1
@@ -3853,11 +3934,36 @@ app.post('/api/my-emergency-requests/:requestId/confirm-donor', requireDatabase,
                    AND ad.status = 'available'
                ))
            )
+           AND (? = 0 OR (
+               d.location_coordinates_encrypted IS NOT NULL
+               AND d.location_consent_at IS NOT NULL
+               AND d.location_coordinates_updated_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 7 DAY)
+           ))
          LIMIT 1`,
-        [donorUserId, ...compatibleBloodGroups, request.city, request.state, request.needed_at]
+        [donorUserId, ...compatibleBloodGroups,
+          nearbySearch ? 1 : 0, request.city,
+          nearbySearch ? 1 : 0, request.state,
+          request.needed_at, nearbySearch ? 1 : 0]
       );
+      let candidateIsNear = Boolean(candidate);
+      if (candidate && nearbySearch) {
+        try {
+          const donorCoordinates = decryptDonorCoordinates(
+            candidate.location_coordinates_encrypted,
+            signingSecret
+          );
+          candidateIsNear = calculateDistanceKm(
+            { latitude, longitude },
+            donorCoordinates
+          ) <= DONOR_SEARCH_RADIUS_KM;
+        } catch (error) {
+          console.error('Encrypted donor coordinates could not be checked during selection:',
+            error.code || error.message);
+          candidateIsNear = false;
+        }
+      }
       let acceptedResponse = null;
-      if (!candidate) {
+      if (!candidateIsNear) {
         const [[response]] = await connection.execute(
           `SELECT dr.donor_user_id
            FROM donor_request_responses dr
@@ -3874,7 +3980,7 @@ app.post('/api/my-emergency-requests/:requestId/confirm-donor', requireDatabase,
         );
         acceptedResponse = response;
       }
-      if (!candidate && !acceptedResponse) {
+      if (!candidateIsNear && !acceptedResponse) {
         await connection.rollback();
         return res.status(409).json({
           message: 'This donor is no longer an available match or eligible for selection. Refresh availability and try again.'
@@ -4468,8 +4574,8 @@ app.post('/api/register', rateLimit(5, 15 * 60 * 1000), requireDatabase, async (
     clearSessionCookie(res);
     clearAdminSessionCookie(res);
     const accountStatusMessage = role === 'donor' && hasDonatedBefore &&
-      addCalendarMonths(lastDonationDate, DONATION_ELIGIBILITY_MONTHS) > new Date().toISOString().slice(0, 10)
-      ? ' Your donor account is LOCKED until the three-month waiting period ends; your reported date is awaiting staff verification.'
+      getNextDonationReviewDate(lastDonationDate, gender) > new Date().toISOString().slice(0, 10)
+      ? ' Your donor account is LOCKED until the recovery waiting period ends; your reported date is awaiting staff verification.'
       : '';
     res.status(201).json({
       message: role === 'patient'
@@ -4866,8 +4972,7 @@ app.get('/api/admin/dashboard', requireDatabase, requireAdminConfigured, require
       db.execute(
         `SELECT dh.donation_id, u.full_name, d.blood_group,
                 DATE_FORMAT(dh.donation_date, '%Y-%m-%d') AS donation_date,
-               DATE_FORMAT(DATE_ADD(dh.donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH),
-                 '%Y-%m-%d') AS next_eligible_date,
+               DATE_FORMAT(dh.next_eligible_date, '%Y-%m-%d') AS next_eligible_date,
                 DATE_FORMAT(dh.verified_at, '%Y-%m-%dT%H:%i:%sZ') AS verified_at
          FROM donor_donation_history dh
          JOIN users u ON u.user_id = dh.donor_user_id
@@ -5056,9 +5161,9 @@ app.get('/api/admin/donations', requireDatabase, requireAdminConfigured, require
       db.execute(
         `SELECT dh.donation_id, dh.donor_user_id, u.full_name, d.blood_group,
                 DATE_FORMAT(dh.donation_date, '%Y-%m-%d') AS donation_date,
-                ${DONATION_ELIGIBILITY_MONTHS} AS eligibility_interval_months,
-                DATE_FORMAT(DATE_ADD(dh.donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH),
-                  '%Y-%m-%d') AS next_eligible_date,
+                dh.eligibility_interval_months,
+                dh.eligibility_interval_days,
+                DATE_FORMAT(dh.next_eligible_date, '%Y-%m-%d') AS next_eligible_date,
                 dh.verification_status, dh.recorded_by_admin_username,
                 dh.verified_by_admin_username,
                 DATE_FORMAT(dh.verified_at, '%Y-%m-%dT%H:%i:%sZ') AS verified_at,
@@ -5145,7 +5250,7 @@ app.patch('/api/admin/donation-reports/:reportId', requireDatabase, requireAdmin
         return res.status(404).json({ message: 'Pending donor-reported donation was not found.' });
       }
       const [[donor]] = await connection.execute(
-        `SELECT d.user_id, u.full_name, d.blood_group
+        `SELECT d.user_id, u.full_name, d.blood_group, d.gender
          FROM donors d
          JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'
          WHERE d.user_id = ? FOR UPDATE`,
@@ -5241,14 +5346,16 @@ app.patch('/api/admin/donation-reports/:reportId', requireDatabase, requireAdmin
         });
       }
 
-      const nextEligibleDate = addCalendarMonths(report.donation_date, DONATION_ELIGIBILITY_MONTHS);
+      const intervalDays = getDonationEligibilityDays(donor.gender);
+      const nextEligibleDate = getNextDonationReviewDate(report.donation_date, donor.gender);
       const [result] = await connection.execute(
         `INSERT INTO donor_donation_history
-           (donor_user_id, donation_date, eligibility_interval_months, next_eligible_date,
+           (donor_user_id, donation_date, eligibility_interval_months, eligibility_interval_days,
+            next_eligible_date,
             verification_status, recorded_by_admin_username, verified_by_admin_username,
             verified_at, notes)
-         VALUES (?, ?, ?, ?, 'verified', ?, ?, UTC_TIMESTAMP(), ?)`,
-        [donor.user_id, report.donation_date, DONATION_ELIGIBILITY_MONTHS,
+         VALUES (?, ?, ?, ?, ?, 'verified', ?, ?, UTC_TIMESTAMP(), ?)`,
+        [donor.user_id, report.donation_date, DONATION_ELIGIBILITY_MONTHS, intervalDays,
           nextEligibleDate, req.admin.username, req.admin.username,
           reviewNote || 'Verified donor-reported donation.']
       );
@@ -5326,8 +5433,11 @@ app.patch('/api/admin/donations/:donationId', requireDatabase, requireAdminConfi
     try {
       await connection.beginTransaction();
       const [[donation]] = await connection.execute(
-        `SELECT donation_id, donor_user_id, donation_date, verification_status
-         FROM donor_donation_history WHERE donation_id = ? FOR UPDATE`,
+        `SELECT dh.donation_id, dh.donor_user_id, dh.donation_date,
+                dh.verification_status, d.gender
+         FROM donor_donation_history dh
+         JOIN donors d ON d.user_id = dh.donor_user_id
+         WHERE dh.donation_id = ? FOR UPDATE`,
         [donationId]
       );
       if (!donation || donation.verification_status !== 'verified') {
@@ -5351,7 +5461,8 @@ app.patch('/api/admin/donations/:donationId', requireDatabase, requireAdminConfi
           message: 'Another donation is already recorded for this donor and date. The correction was not saved.'
         });
       }
-      const nextReviewDate = addCalendarMonths(donationDate, DONATION_ELIGIBILITY_MONTHS);
+      const intervalDays = getDonationEligibilityDays(donation.gender);
+      const nextReviewDate = getNextDonationReviewDate(donationDate, donation.gender);
       await connection.execute(
         `INSERT INTO donor_donation_history_corrections
            (donation_id, donor_user_id, previous_donation_date, corrected_donation_date,
@@ -5362,10 +5473,11 @@ app.patch('/api/admin/donations/:donationId', requireDatabase, requireAdminConfi
       );
       await connection.execute(
         `UPDATE donor_donation_history
-         SET donation_date = ?, eligibility_interval_months = ?, next_eligible_date = ?,
+         SET donation_date = ?, eligibility_interval_months = ?, eligibility_interval_days = ?,
+             next_eligible_date = ?,
              verified_by_admin_username = ?, verified_at = UTC_TIMESTAMP()
          WHERE donation_id = ?`,
-        [donationDate, DONATION_ELIGIBILITY_MONTHS, nextReviewDate,
+        [donationDate, DONATION_ELIGIBILITY_MONTHS, intervalDays, nextReviewDate,
           req.admin.username, donationId]
       );
       await connection.execute(
@@ -5597,13 +5709,22 @@ app.post('/api/admin/donors/:donorId/eligibility-review', requireDatabase,
         });
       }
 
-      await connection.execute(
+      const [reviewResult] = await connection.execute(
         `INSERT INTO donor_eligibility_reviews
            (donor_user_id, decision, reviewed_by_user_id, reviewed_by_admin_id,
             reviewed_at, notes)
          VALUES (?, ?, NULL, ?, UTC_TIMESTAMP(), ?)`,
         [donorId, decision, req.admin.admin_id, notes || null]
       );
+      await saveInAppNotification(connection, {
+        recipientUserId: donorId,
+        title: 'Eligibility review updated',
+        message: decision === 'eligible'
+          ? 'An administrator recorded your eligibility review as eligible. This is separate from availability confirmation and does not replace screening by qualified medical staff.'
+          : 'An administrator recorded your eligibility review as deferred. You will remain excluded from donor matching.',
+        type: 'eligibility_update',
+        dedupeKey: `eligibility-review:${reviewResult.insertId}`
+      });
       await refreshDonorEligibilityStatuses(connection, donorId);
       await connection.commit();
       res.json({
@@ -5633,12 +5754,11 @@ app.post('/api/admin/donors/:donorId/donations', requireDatabase, requireAdminCo
         !isValidDonationDate(donationDate, today) || notes.length > 500) {
       return res.status(400).json({ message: 'Choose a donor, enter a valid donation date that is not in the future, and keep notes under 500 characters.' });
     }
-    const nextEligibleDate = addCalendarMonths(donationDate, DONATION_ELIGIBILITY_MONTHS);
     const connection = await db.getConnection();
     try {
       await connection.beginTransaction();
       const [[donor]] = await connection.execute(
-        `SELECT d.user_id, u.full_name FROM donors d
+        `SELECT d.user_id, u.full_name, d.gender FROM donors d
          JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'
          WHERE d.user_id = ? FOR UPDATE`,
         [donorId]
@@ -5647,6 +5767,8 @@ app.post('/api/admin/donors/:donorId/donations', requireDatabase, requireAdminCo
         await connection.rollback();
         return res.status(404).json({ message: 'Donor profile was not found.' });
       }
+      const intervalDays = getDonationEligibilityDays(donor.gender);
+      const nextEligibleDate = getNextDonationReviewDate(donationDate, donor.gender);
       const [[existingDonation]] = await connection.execute(
         `SELECT donation_id FROM donor_donation_history
          WHERE donor_user_id = ? AND donation_date = ?
@@ -5661,11 +5783,12 @@ app.post('/api/admin/donors/:donorId/donations', requireDatabase, requireAdminCo
       }
       const [result] = await connection.execute(
         `INSERT INTO donor_donation_history
-           (donor_user_id, donation_date, eligibility_interval_months, next_eligible_date,
+           (donor_user_id, donation_date, eligibility_interval_months, eligibility_interval_days,
+            next_eligible_date,
             verification_status, recorded_by_admin_username, verified_by_admin_username,
             verified_at, notes)
-         VALUES (?, ?, ?, ?, 'verified', ?, ?, UTC_TIMESTAMP(), ?)`,
-        [donorId, donationDate, DONATION_ELIGIBILITY_MONTHS, nextEligibleDate,
+         VALUES (?, ?, ?, ?, ?, 'verified', ?, ?, UTC_TIMESTAMP(), ?)`,
+        [donorId, donationDate, DONATION_ELIGIBILITY_MONTHS, intervalDays, nextEligibleDate,
           req.admin.username, req.admin.username, notes || null]
       );
       const reward = await issueVerifiedDonationReward(connection, {
@@ -6077,6 +6200,98 @@ app.patch('/api/donor/profile-location', requireDatabase, requireSession, async 
   }
 });
 
+app.get('/api/donor/location-consent', requireDatabase, requireSession, async (req, res) => {
+  if (req.user.role !== 'donor') {
+    return res.status(403).json({ message: 'Only donor accounts can view donor location-sharing status.' });
+  }
+  try {
+    const [[location]] = await db.execute(
+      `      SELECT (location_consent_at IS NOT NULL
+                AND location_coordinates_encrypted IS NOT NULL) AS enabled,
+              DATE_FORMAT(location_coordinates_updated_at, '%Y-%m-%dT%H:%i:%sZ') AS updated_at
+       FROM donors WHERE user_id = ? LIMIT 1`,
+      [req.user.user_id]
+    );
+    if (!location) return res.status(404).json({ message: 'Donor profile was not found.' });
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      enabled: Boolean(location.enabled),
+      updated_at: location.updated_at
+    });
+  } catch (error) {
+    console.error('Donor location-sharing status lookup failed:', error.code || error.message);
+    res.status(500).json({ message: 'Could not load your location-sharing status.' });
+  }
+});
+
+app.patch('/api/donor/location-consent', requireDatabase, requireSession,
+  rateLimit(10, 60 * 60 * 1000), async (req, res) => {
+    if (req.user.role !== 'donor') {
+      return res.status(403).json({ message: 'Only donor accounts can update donor location sharing.' });
+    }
+    if (req.body?.enabled === false) {
+      try {
+        const [result] = await db.execute(
+          `UPDATE donors
+           SET location_coordinates_encrypted = NULL,
+               location_consent_at = NULL,
+               location_coordinates_updated_at = NULL
+           WHERE user_id = ?`,
+          [req.user.user_id]
+        );
+        if (!result.affectedRows) {
+          const [[donor]] = await db.execute(
+            'SELECT user_id FROM donors WHERE user_id = ? LIMIT 1',
+            [req.user.user_id]
+          );
+          if (!donor) return res.status(404).json({ message: 'Donor profile was not found.' });
+        }
+        return res.json({
+          enabled: false,
+          message: 'Your encrypted nearby-search location was removed and sharing is disabled.'
+        });
+      } catch (error) {
+        console.error('Donor location-sharing withdrawal failed:', error.code || error.message);
+        return res.status(500).json({ message: 'Could not remove your stored location.' });
+      }
+    }
+    const latitude = req.body?.latitude;
+    const longitude = req.body?.longitude;
+    if (req.body?.enabled !== true ||
+        typeof latitude !== 'number' || typeof longitude !== 'number' ||
+        !isValidCoordinates(latitude, longitude)) {
+      return res.status(400).json({
+        message: 'Explicitly enable location sharing and provide valid coordinates from your browser.'
+      });
+    }
+    try {
+      const encryptedCoordinates = encryptDonorCoordinates(latitude, longitude, signingSecret);
+      const [result] = await db.execute(
+        `UPDATE donors
+         SET location_coordinates_encrypted = ?,
+             location_consent_at = UTC_TIMESTAMP(),
+             location_coordinates_updated_at = UTC_TIMESTAMP()
+         WHERE user_id = ?`,
+        [encryptedCoordinates, req.user.user_id]
+      );
+      if (!result.affectedRows) {
+        const [[donor]] = await db.execute(
+          'SELECT user_id FROM donors WHERE user_id = ? LIMIT 1',
+          [req.user.user_id]
+        );
+        if (!donor) return res.status(404).json({ message: 'Donor profile was not found.' });
+      }
+      res.set('Cache-Control', 'no-store');
+      res.json({
+        enabled: true,
+        message: 'Your coordinates were encrypted and saved. Nearby search shows approximate distance only; you can withdraw consent at any time.'
+      });
+    } catch (error) {
+      console.error('Donor location-sharing update failed:', error.code || error.message);
+      res.status(500).json({ message: 'Could not save your encrypted nearby-search location.' });
+    }
+  });
+
 app.post('/api/logout', (req, res) => {
   clearSessionCookie(res);
   clearAdminSessionCookie(res);
@@ -6316,7 +6531,7 @@ app.post('/api/availability/status', requireDatabase, requireSession, rateLimit(
       if (isAvailable && donorBeforeUpdate.account_status === 'LOCKED') {
         await connection.rollback();
         return res.status(409).json({
-          message: `Your donor account is LOCKED until ${donorBeforeUpdate.next_eligible_date || 'the waiting period ends'}. You cannot confirm availability during the three-month waiting period.`
+          message: `Your donor account is LOCKED until ${donorBeforeUpdate.next_eligible_date || 'the waiting period ends'}. You cannot confirm availability during the recovery waiting period.`
         });
       }
       if (isAvailable && donorBeforeUpdate.in_cooldown) {
@@ -6724,9 +6939,8 @@ app.get('/api/donor/donation-history', requireDatabase, requireSession, async (r
       ),
       db.execute(
         `SELECT DATE_FORMAT(donation_date, '%Y-%m-%d') AS donation_date,
-                DATE_FORMAT(DATE_ADD(donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH),
-                  '%Y-%m-%d') AS next_eligible_date,
-                verification_status
+                DATE_FORMAT(next_eligible_date, '%Y-%m-%d') AS next_eligible_date,
+                eligibility_interval_days, verification_status
          FROM donor_donation_history
          WHERE donor_user_id = ?
          ORDER BY donation_date DESC, donation_id DESC
@@ -6764,7 +6978,7 @@ app.post('/api/donor/donation-reports', requireDatabase, requireSession,
     try {
       await connection.beginTransaction();
       const [[donor]] = await connection.execute(
-        `SELECT d.user_id, ${DONOR_EFFECTIVE_LAST_DONATION_SQL} AS last_verified_donation
+        `SELECT d.user_id, d.gender, ${DONOR_EFFECTIVE_LAST_DONATION_SQL} AS last_verified_donation
          FROM donors d
          JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'
          WHERE d.user_id = ? FOR UPDATE`,
@@ -6815,7 +7029,7 @@ app.post('/api/donor/donation-reports', requireDatabase, requireSession,
         dedupeKey: `donation-report:${reportId}:${donationDate}`
       });
       await connection.commit();
-      const nextEligibleDate = addCalendarMonths(donationDate, DONATION_ELIGIBILITY_MONTHS);
+      const nextEligibleDate = getNextDonationReviewDate(donationDate, donor.gender);
       res.status(pendingReport ? 200 : 201).json({
         report_id: reportId,
         donation_date: donationDate,
@@ -6842,7 +7056,7 @@ app.get('/api/donor/eligibility-portal', requireDatabase, requireSession, async 
     await refreshDonorEligibilityStatuses();
     const [[[donor]], [donations]] = await Promise.all([
       db.execute(
-        `SELECT u.user_id AS donor_id, u.full_name AS donor_name, d.blood_group,
+        `SELECT u.user_id AS donor_id, u.full_name AS donor_name, d.blood_group, d.gender,
                 ${DONOR_CITY_SQL} AS city, ${DONOR_AREA_SQL} AS area,
                 d.has_donated_before,
                 DATE_FORMAT(${DONOR_REPORTED_LAST_DONATION_SQL}, '%Y-%m-%d') AS last_donation_date,
@@ -6861,6 +7075,11 @@ app.get('/api/donor/eligibility-portal', requireDatabase, requireSession, async 
                 (SELECT MAX(dh.verified_at) FROM donor_donation_history dh
                  WHERE dh.donor_user_id = d.user_id
                    AND dh.verification_status = 'verified') AS last_donation_verified_at,
+                (SELECT dh.eligibility_interval_days FROM donor_donation_history dh
+                 WHERE dh.donor_user_id = d.user_id
+                   AND dh.verification_status = 'verified'
+                 ORDER BY dh.donation_date DESC, dh.donation_id DESC LIMIT 1)
+                   AS eligibility_interval_days,
                 (SELECT er.decision FROM donor_eligibility_reviews er
                  WHERE er.donor_user_id = d.user_id
                  ORDER BY er.reviewed_at DESC, er.review_id DESC LIMIT 1) AS latest_decision,
@@ -6920,10 +7139,9 @@ app.get('/api/donor/eligibility-portal', requireDatabase, requireSession, async 
         [req.user.user_id]
       ),
       db.execute(
-        `SELECT donation_id,
+        `SELECT donation_id, eligibility_interval_days,
                 DATE_FORMAT(donation_date, '%Y-%m-%d') AS donation_date,
-               DATE_FORMAT(DATE_ADD(donation_date, INTERVAL ${DONATION_ELIGIBILITY_MONTHS} MONTH),
-                 '%Y-%m-%d') AS next_review_date,
+                DATE_FORMAT(next_eligible_date, '%Y-%m-%d') AS next_review_date,
                 verification_status,
                 DATE_FORMAT(verified_at, '%Y-%m-%dT%H:%i:%sZ') AS verified_at
          FROM donor_donation_history
@@ -6993,13 +7211,13 @@ app.get('/api/donor/eligibility-portal', requireDatabase, requireSession, async 
         ? ` The reported waiting-period date is ${donor.next_review_date}; this is not medical approval.`
         : ''}`
       : status === 'recovery_period_in_progress'
-      ? `The three-calendar-month waiting period remains in effect until ${donor.next_review_date}. This is a preliminary date, not medical approval.`
+      ? `The recovery waiting period remains in effect until ${donor.next_review_date}. This is a preliminary date, not medical approval.`
       : status === 'temporarily_ineligible'
         ? donor.latest_review_instructions || 'An authorized reviewer recorded a temporary deferral. Contact the reviewing blood bank for next steps.'
         : status === 'awaiting_eligibility_review'
           ? 'Your information is awaiting review by authorized staff; a submitted request is not an eligibility decision.'
           : status === 'eligible_for_review'
-            ? 'The three-calendar-month waiting period has elapsed and screening is cleared. Qualified staff must still complete the eligibility review.'
+            ? 'The recovery waiting period has elapsed and screening is cleared. Qualified staff must still complete the eligibility review.'
             : status === 'eligibility_confirmed'
               ? 'A qualified staff member has confirmed eligibility based on the latest screening and donation record.'
               : 'A current health screening and qualified staff review are required before eligibility can be confirmed.';
@@ -7038,6 +7256,8 @@ app.get('/api/donor/eligibility-portal', requireDatabase, requireSession, async 
           eligibilityConfirmed
         }),
         eligibility_interval_months: DONATION_ELIGIBILITY_MONTHS,
+        eligibility_interval_days: Number(donor.eligibility_interval_days) ||
+          getDonationEligibilityDays(donor.gender),
         latest_screening_status: donor.latest_screening_status || 'Not submitted'
       },
       review: {
@@ -7205,8 +7425,14 @@ app.post('/api/donor/health-screening', requireDatabase, requireSession, rateLim
   const diastolic = typeof answers?.blood_pressure_diastolic === 'string'
     ? answers.blood_pressure_diastolic.trim()
     : '';
+  const haemoglobin = typeof answers?.haemoglobin_g_dl === 'string'
+    ? answers.haemoglobin_g_dl.trim()
+    : '';
   const medicationName = typeof answers?.medication_name === 'string'
     ? answers.medication_name.trim()
+    : '';
+  const allergiesDetails = typeof answers?.allergies_details === 'string'
+    ? answers.allergies_details.trim()
     : '';
   const healthConditions = typeof answers?.health_conditions === 'string'
     ? answers.health_conditions.trim()
@@ -7222,13 +7448,18 @@ app.post('/api/donor/health-screening', requireDatabase, requireSession, rateLim
       !validAnswer(answers.recent_illness) ||
       !validAnswer(answers.taking_medication) ||
       !validAnswer(answers.receiving_treatment) ||
+      !validAnswer(answers.diabetes_declaration) ||
+      !validAnswer(answers.allergies_declaration) ||
       !validAnswer(answers.previously_deferred) ||
       !/^\d{1,4}(?:\.\d{1,2})?$/.test(weight) || Number(weight) <= 0 ||
       !/^\d{1,3}$/.test(systolic) || Number(systolic) < 1 ||
       !/^\d{1,3}$/.test(diastolic) || Number(diastolic) < 1 ||
-      medicationName.length > 150 || healthConditions.length > 1000 ||
+      (haemoglobin && (!/^\d{1,2}(?:\.\d{1,2})?$/.test(haemoglobin) ||
+        Number(haemoglobin) <= 0 || Number(haemoglobin) > 30)) ||
+      medicationName.length > 150 || allergiesDetails.length > 1000 || healthConditions.length > 1000 ||
       temporaryIllness.length > 1000 || additionalInfo.length > 1000 ||
       answers.health_data_consent !== true ||
+      answers.health_declaration !== true ||
       (lastDonationDate && (!isValidDateOnly(lastDonationDate) ||
         lastDonationDate > new Date().toISOString().slice(0, 10)))) {
     return res.status(400).json({ message: 'Complete all screening fields, enter valid measurements and a past donation date, and consent to health-data use.' });
@@ -7240,14 +7471,19 @@ app.post('/api/donor/health-screening', requireDatabase, requireSession, rateLim
     feeling_well: answers.feeling_well,
     recent_illness: answers.recent_illness,
     taking_medication: answers.taking_medication,
+    diabetes_declaration: answers.diabetes_declaration,
+    allergies_declaration: answers.allergies_declaration,
+    allergies_details: allergiesDetails || null,
     medication_name: medicationName || null,
     receiving_treatment: answers.receiving_treatment,
+    haemoglobin_g_dl: haemoglobin ? Number(haemoglobin) : null,
     weight_kg: Number(weight),
     blood_pressure_systolic_mmhg: Number(systolic),
     blood_pressure_diastolic_mmhg: Number(diastolic),
     health_conditions: healthConditions || null,
     temporary_illness: temporaryIllness || null,
     additional_info: additionalInfo || null,
+    health_declaration: true,
     previously_deferred: answers.previously_deferred,
     last_donation_date: lastDonationDate || null
   };
@@ -8192,10 +8428,22 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
   const city = normalizeLocationName(req.query.city);
   const area = normalizeLocationName(req.query.area);
   const state = normalizeLocationName(req.query.state);
+  const hasLatitude = req.query.latitude !== undefined;
+  const hasLongitude = req.query.longitude !== undefined;
+  const nearbySearch = hasLatitude && hasLongitude;
+  const latitude = nearbySearch ? Number(req.query.latitude) : null;
+  const longitude = nearbySearch ? Number(req.query.longitude) : null;
   if ((req.query.blood_group !== undefined && typeof req.query.blood_group !== 'string') ||
       (req.query.area !== undefined && typeof req.query.area !== 'string') ||
-      (req.query.state !== undefined && typeof req.query.state !== 'string')) {
-    return res.status(400).json({ message: 'Select a valid blood group.' });
+      (req.query.state !== undefined && typeof req.query.state !== 'string') ||
+      hasLatitude !== hasLongitude ||
+      (nearbySearch && (!isValidCoordinates(latitude, longitude) ||
+        typeof req.query.latitude !== 'string' || typeof req.query.longitude !== 'string'))) {
+    return res.status(400).json({
+      message: nearbySearch
+        ? 'Provide valid latitude and longitude coordinates and select a blood group.'
+        : 'Select a valid blood group.'
+    });
   }
   const bloodGroup = normalizeBloodGroup(req.query.blood_group || '');
   if (
@@ -8232,14 +8480,20 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
               AND ad.status = 'available'
           ))
       )`,
-      `${normalizedLocationSql(DONOR_CITY_SQL)} = LOWER(?)`
+      ...(nearbySearch
+        ? [
+          'd.location_coordinates_encrypted IS NOT NULL',
+          'd.location_consent_at IS NOT NULL',
+          'd.location_coordinates_updated_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 7 DAY)'
+        ]
+        : [`${normalizedLocationSql(DONOR_CITY_SQL)} = LOWER(?)`])
     ];
-    const values = [city];
-    if (state) {
+    const values = nearbySearch ? [] : [city];
+    if (state && !nearbySearch) {
       filters.push(`${normalizedLocationSql(DONOR_STATE_SQL)} = LOWER(?)`);
       values.push(state);
     }
-    if (area) {
+    if (area && !nearbySearch) {
       filters.push(`${normalizedLocationSql(DONOR_AREA_SQL)} = LOWER(?)`);
       values.push(area);
     }
@@ -8272,17 +8526,50 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
               END AS patient_availability_status,
               DATE_FORMAT(d.last_confirmed_at, '%Y-%m-%dT%H:%i:%sZ') AS last_confirmed_at,
               COALESCE(DATE_FORMAT(d.availability_expires_at, '%Y-%m-%dT%H:%i:%sZ'),
-                       DATE_FORMAT(d.available_until, '%Y-%m-%dT%H:%i:%sZ')) AS available_until
+                       DATE_FORMAT(d.available_until, '%Y-%m-%dT%H:%i:%sZ')) AS available_until,
+              d.location_coordinates_encrypted
        FROM donors d
        JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'
        WHERE ${filters.join(' AND ')}
        ORDER BY d.last_confirmed_at DESC
-       LIMIT 25`,
+       LIMIT ${nearbySearch ? 5000 : 25}`,
       values
     );
+    let matchingDonors = donors;
+    if (nearbySearch) {
+      matchingDonors = [];
+      for (const donor of donors) {
+        let donorCoordinates;
+        try {
+          donorCoordinates = decryptDonorCoordinates(
+            donor.location_coordinates_encrypted,
+            signingSecret
+          );
+        } catch (error) {
+          console.error('Encrypted donor coordinates could not be used for nearby search:',
+            error.code || error.message);
+          continue;
+        }
+        const distance = calculateDistanceKm(
+          { latitude, longitude },
+          donorCoordinates
+        );
+        if (distance <= DONOR_SEARCH_RADIUS_KM) {
+          matchingDonors.push({
+            ...donor,
+            distance_km: Math.round(distance)
+          });
+        }
+      }
+      matchingDonors.sort((first, second) =>
+        first.distance_km - second.distance_km ||
+        new Date(second.last_confirmed_at) - new Date(first.last_confirmed_at)
+      );
+      matchingDonors = matchingDonors.slice(0, 25);
+    }
     res.set('Cache-Control', 'no-store');
     let searchDiagnostics = null;
-    if (!donors.length) {
+    if (!matchingDonors.length && !nearbySearch) {
       const stateFilter = state
         ? `AND ${normalizedLocationSql(DONOR_STATE_SQL)} = LOWER(?)`
         : '';
@@ -8344,7 +8631,17 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
         Object.entries(diagnostics[0]).map(([key, value]) => [key, Number(value)])
       );
     }
-    res.json({ donors, checked_at: new Date().toISOString(), search_diagnostics: searchDiagnostics });
+    res.json({
+      donors: matchingDonors.map(({ location_coordinates_encrypted, ...donor }) => donor),
+      checked_at: new Date().toISOString(),
+      search_diagnostics: searchDiagnostics,
+      location_mode: nearbySearch ? 'nearby' : 'city_area',
+      radius_km: nearbySearch ? DONOR_SEARCH_RADIUS_KM : null,
+      distance_available: nearbySearch,
+      location_precision: nearbySearch
+        ? 'Approximate distance rounded to the nearest kilometer; exact donor and patient coordinates are never returned or stored by the search.'
+        : 'City, state, and optionally registered area; no distance is calculated.'
+    });
   } catch (error) {
     console.error('Live availability search failed:', error.code || error.message);
     res.status(500).json({ message: 'Could not search live donor availability.' });

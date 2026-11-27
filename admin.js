@@ -202,7 +202,7 @@
         donationDateLabel(donor),
         donor.next_eligible_date ? formatDateOnly(donor.next_eligible_date) : "Not provided",
         donor.account_status === "LOCKED"
-          ? "🔒 LOCKED — three-month waiting period is active"
+          ? "🔒 LOCKED — recovery waiting period is active"
           : "NOT LOCKED",
         eligibilityStatus,
         donor.eligibility_review_decision
@@ -571,7 +571,9 @@
       donation.full_name,
       donation.blood_group,
       formatDateOnly(donation.donation_date),
-      donation.eligibility_interval_months,
+      donation.eligibility_interval_days
+        ? `${donation.eligibility_interval_days} days`
+        : `${donation.eligibility_interval_months} months`,
       formatDateOnly(donation.next_eligible_date),
       donation.verification_status,
       donation.points_awarded,
@@ -895,7 +897,7 @@
       donationDateLabel(donor),
       donor.next_eligible_date ? formatDateOnly(donor.next_eligible_date) : "Not provided",
       donor.account_status === "LOCKED"
-        ? "🔒 LOCKED — three-month waiting period is active"
+        ? "🔒 LOCKED — recovery waiting period is active"
         : donor.account_status || eligibilityLabels[donor.eligibility_status] || "REVIEW REQUIRED",
       donor.account_status === "LOCKED" ? `${donor.remaining_waiting_days} day(s)` : "Waiting period ended"
     ]), "No donors are currently locked or awaiting eligibility review.", [

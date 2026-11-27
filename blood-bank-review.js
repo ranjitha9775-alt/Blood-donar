@@ -29,6 +29,11 @@ const answerLabels = {
   weight_kg: "Weight (kg)",
   blood_pressure_systolic_mmhg: "Systolic blood pressure (mmHg)",
   blood_pressure_diastolic_mmhg: "Diastolic blood pressure (mmHg)",
+  haemoglobin_g_dl: "Haemoglobin (g/dL)",
+  diabetes_declaration: "Diabetes declaration",
+  allergies_declaration: "Allergies declaration",
+  allergies_details: "Allergies / details",
+  health_declaration: "Donor health declaration",
   health_conditions: "Health conditions / medical history",
   temporary_illness: "Temporary illness / other screening information",
   previously_deferred: "Previously deferred",
@@ -46,7 +51,9 @@ function renderScreening(screening) {
   answers.className = "answers";
   for (const [key, label] of Object.entries(answerLabels)) {
     const raw = screening.responses?.[key];
-    const answer = raw === "yes" ? "Yes"
+    const answer = raw === true ? "Confirmed"
+      : raw === false ? "Not confirmed"
+        : raw === "yes" ? "Yes"
       : raw === "no" ? "No"
         : raw === "not_sure" ? "Not sure"
           : raw || "Not provided";

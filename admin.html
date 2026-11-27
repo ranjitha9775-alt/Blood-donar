@@ -122,7 +122,7 @@
         <article class="stat"><span>Patient requests</span><strong id="requestCount">—</strong></article>
       </div>
       <section class="panel data-panel" id="donorManagement" aria-labelledby="donorManagementTitle">
-        <div class="data-heading"><h2 id="donorManagementTitle">Donor Management</h2><p class="muted">🔒 LOCKED marks donors within the three-month waiting period. The last donation date and next review date are shown separately; passing the wait does not grant medical eligibility or availability.</p></div>
+        <div class="data-heading"><h2 id="donorManagementTitle">Donor Management</h2><p class="muted">🔒 LOCKED marks donors within the recovery waiting period. The last donation date and next review date are shown separately; passing the wait does not grant medical eligibility or availability.</p></div>
         <div class="data-tools">
           <div class="filter-field"><label for="donorSearch">Search donors</label><input id="donorSearch" type="search" placeholder="Name, username, phone, city…"></div>
           <div class="filter-field"><label for="donorCityFilter">City</label><input id="donorCityFilter" type="search" placeholder="All cities"></div>
@@ -135,11 +135,11 @@
         <div class="table-scroll"><table><thead><tr><th>Donor name</th><th>Username</th><th>Phone</th><th>Blood group</th><th>City</th><th>Area</th><th>Availability status</th><th>Availability window</th><th>Last confirmed</th><th>Email</th><th>Last blood donation date</th><th>Waiting-period end date</th><th>Account lock status</th><th>Eligibility status</th><th>Review status / result</th><th>Registered</th><th>Saved availability dates</th><th>Admin availability review</th><th>Actions</th></tr></thead><tbody id="donorRows"><tr><td colspan="19">Loading donor records…</td></tr></tbody></table></div>
       </section>
       <section class="panel data-panel" id="donorCooldownManagement" aria-labelledby="donorCooldownTitle">
-        <div class="data-heading"><h2 id="donorCooldownTitle">Donor Eligibility Portal — waiting period</h2><p class="muted">Donors remain visible here and in Admin while LOCKED during the three-calendar-month wait, then move to REVIEW REQUIRED. Review is still required before live matching.</p></div>
+        <div class="data-heading"><h2 id="donorCooldownTitle">Donor Eligibility Portal — waiting period</h2><p class="muted">Donors remain visible here and in Admin while LOCKED during their recovery waiting period, then move to REVIEW REQUIRED. Review is still required before live matching.</p></div>
         <div class="table-scroll"><table><thead><tr><th>Donor</th><th>Blood group</th><th>City</th><th>Area</th><th>Last blood donation</th><th>Next eligible date</th><th>Account status</th><th>Remaining</th></tr></thead><tbody id="donorCooldownRows"><tr><td colspan="8">Loading temporarily ineligible donors…</td></tr></table></div>
       </section>
       <section class="panel data-panel" id="donationManagement" aria-labelledby="donationManagementTitle">
-        <div class="data-heading"><h2 id="donationManagementTitle">Record &amp; Review Blood Donations</h2><p class="muted">Enter the actual date a donor completed blood donation. Recording it starts the three-month lock and updates the next eligibility review date; it does not grant medical eligibility.</p></div>
+        <div class="data-heading"><h2 id="donationManagementTitle">Record &amp; Review Blood Donations</h2><p class="muted">Enter the actual date a donor completed blood donation. Recording it starts the applicable recovery wait and updates the next eligibility review date; it does not grant medical eligibility.</p></div>
         <h3>Donor-reported donations awaiting review</h3>
         <p class="message" id="reportedDonationMessage" aria-live="polite"></p>
         <div class="table-scroll"><table><thead><tr><th>Donor</th><th>Blood group</th><th>Reported donation date</th><th>Reported at</th><th>Actions</th></tr></thead><tbody id="reportedDonationRows"><tr><td colspan="5">Loading reported donations…</td></tr></tbody></table></div>
@@ -151,7 +151,7 @@
           <p class="message" id="donationMessage" aria-live="polite"></p>
         </form>
         <p class="muted" id="donationDonorRewardsSummary" aria-live="polite"></p>
-        <div class="table-scroll"><table><thead><tr><th>Donor</th><th>Blood group</th><th>Donation date</th><th>Interval months</th><th>Next interval date</th><th>Record status</th><th>Points awarded</th><th>Certificate ID</th><th>Recorded / verified by</th><th>Verified at</th><th>Notes</th><th>Actions</th></tr></thead><tbody id="donationRows"><tr><td colspan="12">Loading donation history…</td></tr></tbody></table></div>
+        <div class="table-scroll"><table><thead><tr><th>Donor</th><th>Blood group</th><th>Donation date</th><th>Recovery interval</th><th>Next eligible date</th><th>Record status</th><th>Points awarded</th><th>Certificate ID</th><th>Recorded / verified by</th><th>Verified at</th><th>Notes</th><th>Actions</th></tr></thead><tbody id="donationRows"><tr><td colspan="12">Loading donation history…</td></tr></table></div>
         <h3>Donation date correction history</h3>
         <div class="table-scroll"><table><thead><tr><th>Donor</th><th>Donation record</th><th>Previous date</th><th>Corrected date</th><th>Corrected by</th><th>Correction time</th><th>Reason</th></tr></thead><tbody id="donationCorrectionRows"><tr><td colspan="7">Loading correction history…</td></tr></tbody></table></div>
       </section>

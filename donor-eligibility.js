@@ -103,9 +103,15 @@
       document.getElementById("matchingStatus").textContent =
         summary.can_appear_in_live_matching ? "Can appear if availability is current" : "Not currently matchable";
       document.getElementById("recoveryLabel").textContent =
-        summary.recovery_period_days === null
-          ? "Recovery tracker · three-calendar-month waiting period"
-          : `${summary.recovery_progress_percent}% of the three-calendar-month waiting period elapsed`;
+        `Recovery tracker · ${summary.eligibility_interval_days
+          ? `${summary.eligibility_interval_days}-day`
+          : "applicable"} waiting period`;
+      if (summary.recovery_period_days !== null) {
+        document.getElementById("recoveryLabel").textContent =
+          `${summary.recovery_progress_percent}% of the ${summary.eligibility_interval_days
+            ? `${summary.eligibility_interval_days}-day`
+            : "applicable"} waiting period elapsed`;
+      }
       const progress = Math.max(0, Math.min(100, summary.recovery_progress_percent || 0));
       document.getElementById("recoveryProgress").style.width = `${progress}%`;
       const progressbar = document.querySelector('[role="progressbar"]');
