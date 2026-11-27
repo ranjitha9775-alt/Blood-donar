@@ -886,6 +886,38 @@ async function ensureColumn(table, name, definition) {
   }
 }
 
+function normalizeIntegerColumnType(type, label) {
+  const match = String(type || '').match(/^(INT|BIGINT)(?:\(\d+\))?( UNSIGNED)?$/i);
+  if (!match) {
+    throw new Error(`${label} must be INT or BIGINT, with optional UNSIGNED, but is ${type || 'missing'}.`);
+  }
+  return `${match[1].toUpperCase()}${match[2] ? ' UNSIGNED' : ''}`;
+}
+
+async function getIntegerColumnType(table, column, required = true) {
+  const [rows] = await db.execute(
+    `SELECT COLUMN_TYPE
+     FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`,
+    [table, column]
+  );
+  if (!rows.length) {
+    if (!required) return null;
+    throw new Error(`Required database column ${table}.${column} was not found.`);
+  }
+  return normalizeIntegerColumnType(rows[0].COLUMN_TYPE, `${table}.${column}`);
+}
+
+async function assertIntegerColumnType(table, column, expectedType) {
+  const actualType = await getIntegerColumnType(table, column);
+  if (actualType !== expectedType) {
+    throw new Error(
+      `Existing ${table}.${column} is ${actualType}; expected ${expectedType}. ` +
+      'Review existing values and migrate this column before starting the application.'
+    );
+  }
+}
+
 async function ensureTemporaryUnavailableStatus() {
   const [columns] = await db.query('SHOW COLUMNS FROM donors');
   const availabilityStatus = columns.find(column => column.Field === 'availability_status');
@@ -994,7 +1026,7 @@ async function syncBloodStockAlerts() {
   }
 }
 
-async function initializeDonationCoordinationSchema(userIdType) {
+async function initializeDonationCoordinationSchema(userIdType, requestIdType) {
   await ensureColumn('donors', 'last_donation_date', 'DATE NULL');
   await ensureColumn('donors', 'has_donated_before', 'TINYINT(1) NULL');
   await ensureColumn('donors', 'next_eligible_date', 'DATE NULL');
@@ -1095,9 +1127,10 @@ async function initializeDonationCoordinationSchema(userIdType) {
     'reviewed_by_admin_id',
     'TINYINT UNSIGNED NULL AFTER reviewed_by_user_id'
   );
-  await db.query(
-    `ALTER TABLE donor_eligibility_reviews
-     MODIFY COLUMN reviewed_by_user_id ${userIdType} NULL`
+  await assertIntegerColumnType(
+    'donor_eligibility_reviews',
+    'reviewed_by_user_id',
+    userIdType
   );
   const [eligibilityReviewIndexes] = await db.query('SHOW INDEX FROM donor_eligibility_reviews');
   if (!eligibilityReviewIndexes.some(index => index.Key_name === 'idx_eligibility_review_admin')) {
@@ -1204,7 +1237,7 @@ async function initializeDonationCoordinationSchema(userIdType) {
       notification_type VARCHAR(40) NOT NULL,
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       read_at DATETIME NULL,
-      related_request_id ${PORTAL_SCHEMA ? 'INT' : 'BIGINT UNSIGNED'} NULL,
+      related_request_id ${requestIdType} NULL,
       dedupe_key VARCHAR(160) NOT NULL,
       PRIMARY KEY (notification_id),
       UNIQUE KEY uq_user_notification_dedupe (recipient_user_id, dedupe_key),
@@ -1222,7 +1255,7 @@ async function initializeDonationCoordinationSchema(userIdType) {
   await db.query(
     `CREATE TABLE IF NOT EXISTS blood_request_events (
       event_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-      request_id ${PORTAL_SCHEMA ? 'INT' : 'BIGINT UNSIGNED'} NOT NULL,
+      request_id ${requestIdType} NOT NULL,
       actor_user_id ${userIdType} NULL,
       event_type VARCHAR(40) NOT NULL,
       previous_status VARCHAR(32) NULL,
@@ -1471,7 +1504,7 @@ async function initializeDonationCoordinationSchema(userIdType) {
     `CREATE TABLE IF NOT EXISTS blood_bank_notifications (
       notification_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
       staff_user_id ${userIdType} NOT NULL,
-      request_id ${PORTAL_SCHEMA ? 'INT' : 'BIGINT UNSIGNED'} NOT NULL,
+      request_id ${requestIdType} NOT NULL,
       notification_type ENUM('emergency_request') NOT NULL DEFAULT 'emergency_request',
       read_at DATETIME NULL,
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1488,10 +1521,10 @@ async function initializeDonationCoordinationSchema(userIdType) {
 
 async function initializePortalSchemaCompatibility() {
   const [users] = await db.query('SHOW COLUMNS FROM users');
-  const userIdType = users.find(column => column.Field === 'user_id')?.Type;
-  if (!userIdType || !/^(int|bigint)( unsigned)?$/i.test(userIdType)) {
-    throw new Error('The blood_donar_portal users.user_id type is not supported.');
-  }
+  const userIdType = normalizeIntegerColumnType(
+    users.find(column => column.Field === 'user_id')?.Type,
+    'users.user_id'
+  );
 
   await db.query(
     `ALTER TABLE users MODIFY COLUMN role
@@ -1593,10 +1626,10 @@ async function initializePortalSchemaCompatibility() {
   );
 
   const [requests] = await db.query('SHOW COLUMNS FROM blood_requests');
-  const requestIdType = requests.find(column => column.Field === 'request_id')?.Type;
-  if (!requestIdType || !/^(int|bigint)( unsigned)?$/i.test(requestIdType)) {
-    throw new Error('The blood_donar_portal blood_requests.request_id type is not supported.');
-  }
+  const requestIdType = normalizeIntegerColumnType(
+    requests.find(column => column.Field === 'request_id')?.Type,
+    'blood_requests.request_id'
+  );
   await db.query('ALTER TABLE blood_requests MODIFY COLUMN urgency VARCHAR(32) NOT NULL DEFAULT \'urgent\'');
   await db.query('ALTER TABLE blood_requests MODIFY COLUMN status VARCHAR(32) NOT NULL DEFAULT \'open\'');
   for (const [name, definition] of [
@@ -1748,8 +1781,6 @@ async function initializeDatabase() {
   if (PORTAL_SCHEMA) {
     await initializePortalSchemaCompatibility();
   }
-  const appUserIdType = PORTAL_SCHEMA ? 'INT' : 'BIGINT UNSIGNED';
-  const appRequestIdType = PORTAL_SCHEMA ? 'INT' : 'BIGINT UNSIGNED';
   await db.query(
     `CREATE TABLE IF NOT EXISTS camp_registrations (
       registration_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -1793,6 +1824,7 @@ async function initializeDatabase() {
       UNIQUE KEY uq_users_email (email)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
   );
+  const appUserIdType = await getIntegerColumnType('users', 'user_id');
   const [userColumns] = await db.query('SHOW COLUMNS FROM users');
   if (!PORTAL_SCHEMA) {
     await db.query(
@@ -1829,7 +1861,7 @@ async function initializeDatabase() {
   const [patientColumns] = await db.query('SHOW COLUMNS FROM patients');
   const patientColumnNames = new Set(patientColumns.map(column => column.Field));
   const patientMigrations = [
-    ['user_id', 'ALTER TABLE patients ADD COLUMN user_id BIGINT UNSIGNED NULL AFTER patient_id'],
+    ['user_id', `ALTER TABLE patients ADD COLUMN user_id ${appUserIdType} NULL AFTER patient_id`],
     ['area', "ALTER TABLE patients ADD COLUMN area VARCHAR(100) NOT NULL DEFAULT '' AFTER city"],
     ['request_status', "ALTER TABLE patients ADD COLUMN request_status VARCHAR(32) NOT NULL DEFAULT 'Pending' AFTER urgency"]
   ];
@@ -1845,6 +1877,8 @@ async function initializeDatabase() {
   if (patientPhoneLength && Number(patientPhoneLength[1]) < 20) {
     await db.query('ALTER TABLE patients MODIFY COLUMN contact_number VARCHAR(20) NOT NULL');
   }
+  const appRequestIdType = await getIntegerColumnType('blood_requests', 'request_id', false)
+    || (PORTAL_SCHEMA ? 'INT' : 'BIGINT UNSIGNED');
   await db.query(
     `CREATE TABLE IF NOT EXISTS blood_requests (
       request_id ${appRequestIdType} NOT NULL AUTO_INCREMENT,
@@ -1955,7 +1989,7 @@ async function initializeDatabase() {
     ['availability_starts_at', 'ALTER TABLE donors ADD COLUMN availability_starts_at DATETIME NULL AFTER last_confirmed_at'],
     ['availability_updated_at', 'ALTER TABLE donors ADD COLUMN availability_updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP AFTER last_confirmed_at'],
     ['emergency_response_consent', 'ALTER TABLE donors ADD COLUMN emergency_response_consent TINYINT(1) NOT NULL DEFAULT 0 AFTER availability_updated_at'],
-    ['user_id', 'ALTER TABLE donors ADD COLUMN user_id BIGINT UNSIGNED NULL AFTER id']
+    ['user_id', `ALTER TABLE donors ADD COLUMN user_id ${appUserIdType} NULL AFTER id`]
   ];
   for (const [columnName, statement] of migrations) {
     if (!columnNames.has(columnName)) await db.query(statement);
@@ -2014,7 +2048,7 @@ async function initializeDatabase() {
         REFERENCES users (user_id) ON DELETE SET NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
   );
-  await initializeDonationCoordinationSchema(appUserIdType);
+  await initializeDonationCoordinationSchema(appUserIdType, appRequestIdType);
   await initializeDonorRewardsSchema(appUserIdType, appRequestIdType);
   const [currentUserColumns] = await db.query('SHOW COLUMNS FROM users');
   if (!currentUserColumns.some(column => column.Field === 'state')) {
