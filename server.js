@@ -33,6 +33,8 @@ const {
   getDonorAchievements,
   getDonorBadge,
   getNextDonorAchievement,
+  hasLegacyDonationPointsCheck,
+  hasTieredDonationPointsCheck,
   isDuplicateDonationConflict,
   isValidDonationReviewDecision
 } = require('./donor-reward-utils');
@@ -1753,7 +1755,7 @@ async function initializePortalSchemaCompatibility() {
 
 async function ensureTieredDonationRewardConstraint() {
   const [constraints] = await db.execute(
-    `SELECT cc.CHECK_CLAUSE
+    `SELECT cc.CHECK_CLAUSE AS checkClause
      FROM information_schema.TABLE_CONSTRAINTS tc
      JOIN information_schema.CHECK_CONSTRAINTS cc
        ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA
@@ -1763,9 +1765,7 @@ async function ensureTieredDonationRewardConstraint() {
        AND tc.CONSTRAINT_NAME = 'chk_donation_reward_points'
        AND tc.CONSTRAINT_TYPE = 'CHECK'`
   );
-  const clause = String(constraints[0]?.CHECK_CLAUSE || '')
-    .toLowerCase()
-    .replace(/[\s`]/g, '');
+  const clause = constraints[0]?.checkClause;
   const replacement = `CHECK (
     (reward_type = 'verified_donation' AND points >= 100
       AND MOD(points, 100) = 0 AND donation_id IS NOT NULL
@@ -1786,7 +1786,7 @@ async function ensureTieredDonationRewardConstraint() {
     );
     return;
   }
-  if (clause.includes('points=100')) {
+  if (hasLegacyDonationPointsCheck(clause)) {
     await db.query(
       `ALTER TABLE donation_rewards
        DROP CHECK chk_donation_reward_points,
@@ -1794,9 +1794,9 @@ async function ensureTieredDonationRewardConstraint() {
     );
     return;
   }
-  if (!clause.includes('points>=100') || !clause.includes('mod(points,100)=0')) {
+  if (!hasTieredDonationPointsCheck(clause)) {
     throw new Error(
-      'The donation reward points check constraint has an unsupported definition; review it before upgrading.'
+      `The donation reward points check constraint has an unsupported definition; review it before upgrading. CHECK_CLAUSE=${String(clause || '')}`
     );
   }
 }

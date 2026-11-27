@@ -61,6 +61,32 @@ function isValidDonationReviewDecision(decision) {
   return decision === "verified" || decision === "rejected";
 }
 
+function hasLegacyDonationPointsCheck(checkClause) {
+  const clause = String(checkClause ?? "").toLowerCase().replace(/[\s`"]/g, "");
+  const points = String.raw`\(*points\)*`;
+  const hundred = String.raw`\(*100\)*`;
+  return new RegExp(`${points}=${hundred}`).test(clause);
+}
+
+function hasTieredDonationPointsCheck(checkClause) {
+  const clause = String(checkClause ?? "").toLowerCase().replace(/[\s`"]/g, "");
+  const points = String.raw`\(*points\)*`;
+  const hundred = String.raw`\(*100\)*`;
+  const minimumMatch = new RegExp(`${points}>=${hundred}`).exec(clause);
+  const modFunctionMatch = new RegExp(
+    `\\(*mod\\(${points},${hundred}\\)\\)*=\\(*0\\)*`
+  ).exec(clause);
+  const remainderOperatorMatch = new RegExp(
+    `${points}%${hundred}=\\(*0\\)*`
+  ).exec(clause);
+  const moduloMatch = modFunctionMatch || remainderOperatorMatch;
+  if (!minimumMatch || !moduloMatch) return false;
+  const between = minimumMatch.index < moduloMatch.index
+    ? clause.slice(minimumMatch.index + minimumMatch[0].length, moduloMatch.index)
+    : clause.slice(moduloMatch.index + moduloMatch[0].length, minimumMatch.index);
+  return between.replace(/[()]/g, "") === "and";
+}
+
 function isDuplicateDonationConflict(error) {
   return error?.code === "ER_DUP_ENTRY" &&
     String(error.message || "").includes("uq_donation_history_donor_date");
@@ -165,6 +191,8 @@ module.exports = {
   getDonorAchievements,
   getDonorBadge,
   getNextDonorAchievement,
+  hasLegacyDonationPointsCheck,
+  hasTieredDonationPointsCheck,
   isDuplicateDonationConflict,
   isValidDonationReviewDecision
 };

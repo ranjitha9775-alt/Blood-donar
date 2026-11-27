@@ -9,6 +9,8 @@ const {
   getDonorAchievements,
   getDonorBadge,
   getNextDonorAchievement,
+  hasLegacyDonationPointsCheck,
+  hasTieredDonationPointsCheck,
   isDuplicateDonationConflict,
   isValidDonationReviewDecision
 } = require("./donor-reward-utils");
@@ -48,6 +50,40 @@ test("verified donation points increase by donation ordinal", () => {
   );
   assert.throws(() => calculateDonationPoints(0), TypeError);
   assert.throws(() => calculateDonationPoints(1.5), TypeError);
+});
+
+test("reward check detection tolerates MySQL CHECK_CLAUSE formatting", () => {
+  assert.equal(hasLegacyDonationPointsCheck(
+    "(`points` = (100))"
+  ), true);
+  assert.equal(hasLegacyDonationPointsCheck(
+    "(points >= 100 AND MOD(points, 100) = 0)"
+  ), false);
+
+  for (const clause of [
+    "(points >= 100 AND MOD(points, 100) = 0)",
+    "((`points` >= (100)) AND (MOD((`points`), (100)) = (0)))",
+    "((points >= 100) AND ((points % 100) = 0))"
+  ]) {
+    assert.equal(hasTieredDonationPointsCheck(clause), true, clause);
+  }
+
+  assert.equal(
+    hasTieredDonationPointsCheck("(points >= 100 AND MOD(points, 100) = 1)"),
+    false
+  );
+  assert.equal(
+    hasTieredDonationPointsCheck("(points > 100 AND MOD(points, 100) = 0)"),
+    false
+  );
+  assert.equal(
+    hasTieredDonationPointsCheck("(points >= 100 OR MOD(points, 100) = 0)"),
+    false
+  );
+  assert.equal(
+    hasTieredDonationPointsCheck("(points >= 100 AND NOT MOD(points, 100) = 0)"),
+    false
+  );
 });
 
 test("donor resources are restricted to the owning donor session", () => {
