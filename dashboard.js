@@ -1172,6 +1172,12 @@ async function loadPatientRequestStatuses() {
           "p",
           `Selected donor: ${request.selected_donor_name || "Donor (name not shared)"} · Donor Selected.`
         ));
+        if (request.selected_donor_area) {
+          article.append(makeTextElement("p", `Area: ${request.selected_donor_area}`));
+        }
+        if (request.selected_donor_phone) {
+          article.append(makeTextElement("p", `Phone: ${request.selected_donor_phone}`));
+        }
       }
       const donorResponses = request.donor_responses || [];
       const selectedDonorResponse = donorResponses.find(response => response.patient_selected);

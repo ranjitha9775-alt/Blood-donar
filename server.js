@@ -2767,6 +2767,12 @@ app.get('/api/my-blood-requests', requireDatabase, requireSession, async (req, r
               CASE WHEN selected_donor.public_identity_consent = 1
                    THEN COALESCE(NULLIF(TRIM(selected_donor.full_name), ''), NULLIF(TRIM(selected_user.full_name), ''))
                    ELSE NULL END AS selected_donor_name,
+              CASE WHEN selected_donor.public_identity_consent = 1
+                   THEN ${DONOR_AREA_SQL.replaceAll('d.', 'selected_donor.').replaceAll('u.', 'selected_user.')}
+                   ELSE NULL END AS selected_donor_area,
+              CASE WHEN selected_donor.public_phone_consent = 1
+                   THEN ${DONOR_PHONE_SQL.replaceAll('d.', 'selected_donor.').replaceAll('u.', 'selected_user.')}
+                   ELSE NULL END AS selected_donor_phone,
               DATE_FORMAT(blood_requests.selected_donor_confirmed_at, '%Y-%m-%dT%H:%i:%sZ') AS selected_donor_confirmed_at,
               DATE_FORMAT(blood_requests.created_at, '%Y-%m-%dT%H:%i:%sZ') AS submitted_at,
               DATE_FORMAT(blood_requests.needed_at, '%Y-%m-%dT%H:%i:%sZ') AS needed_at
