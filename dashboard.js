@@ -1014,6 +1014,9 @@ async function searchPatientLiveDonors(event) {
         if (diagnostics.no_medical_restriction === 0) {
           blockers.push("Matching donors have a current medical restriction or a donation report awaiting review.");
         }
+        if (diagnostics.medically_eligible === 0) {
+          blockers.push("Matching donors have not received current medical eligibility approval from authorized staff.");
+        }
         message.textContent = blockers.length
           ? blockers.join(" ")
           : "No donors passed all current availability and safety checks. Verify the city/state, blood group, donor consent, and current availability.";

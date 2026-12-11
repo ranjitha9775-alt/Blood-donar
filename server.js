@@ -8487,7 +8487,7 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
       'd.last_confirmed_at IS NOT NULL',
       `${DONOR_COOLDOWN_CLEAR_SQL}`,
       `${DONOR_POST_COOLDOWN_CONFIRMATION_SQL}`,
-      `NOT ${DONOR_MEDICAL_RESTRICTION_SQL}`,
+      `${DONOR_MATCHING_ELIGIBILITY_SQL}`,
       `(
         (COALESCE(d.availability_mode, 'general') = 'general'
           AND COALESCE(d.availability_starts_at, d.last_confirmed_at) <= UTC_TIMESTAMP()
