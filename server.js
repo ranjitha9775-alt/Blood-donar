@@ -7954,13 +7954,15 @@ app.get('/api/blood-bank/donors/overview', requireDatabase, requireSession,
       const [[count]] = await db.execute(
         `SELECT COUNT(*) AS total
          FROM donors d
-         JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'`
+         JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'
+         WHERE (${DONOR_AVAILABILITY_STATUS_SQL}) = 'available'`
       );
       const total = Number(count.total);
       const totalPages = Math.ceil(total / pageSize);
       const offset = (page - 1) * pageSize;
       const [rows] = await db.execute(
         `SELECT d.user_id AS donor_user_id, u.full_name, d.blood_group, d.age, d.gender,
+                (${DONOR_AVAILABILITY_STATUS_SQL}) AS availability_status,
                 COALESCE(NULLIF(d.city, ''), u.city) AS city,
                 COALESCE(NULLIF(d.state, ''), u.state) AS state,
                 d.has_donated_before, d.eligibility_status,
@@ -8008,6 +8010,7 @@ app.get('/api/blood-bank/donors/overview', requireDatabase, requireSession,
                  ORDER BY er.reviewed_at DESC, er.review_id DESC LIMIT 1) AS latest_reviewed_at
          FROM donors d
          JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'
+         WHERE (${DONOR_AVAILABILITY_STATUS_SQL}) = 'available'
          ORDER BY u.full_name, d.user_id
          LIMIT ? OFFSET ?`,
         [pageSize, offset]

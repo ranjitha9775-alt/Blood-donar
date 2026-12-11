@@ -152,7 +152,7 @@ function renderDonorOverviewRow(donor) {
     ),
     textElement(
       "p",
-      `Screening: ${donor.latest_screening_status || "Not submitted"} · Last donation: ${donor.last_donation_date || "None recorded"} · Review date: ${donor.next_eligible_date || "Not set"}`,
+      `Availability: ${donor.availability_status} · Screening: ${donor.latest_screening_status || "Not submitted"} · Last donation: ${donor.last_donation_date || "None recorded"} · Review date: ${donor.next_eligible_date || "Not set"}`,
       "status"
     ),
     textElement(
@@ -247,7 +247,7 @@ async function loadEligibilityQueue(page = overviewPage) {
         "p",
         total
           ? "No donors appear on this page. Use the page controls to return to the donor list."
-          : "No registered donor accounts were found.",
+          : "No donors currently have confirmed availability.",
         "muted"
       ));
     } else {
