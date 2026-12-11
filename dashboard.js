@@ -1054,6 +1054,16 @@ async function searchPatientLiveDonors(event) {
         makeTextElement("p", `City: ${donor.city}`),
         makeTextElement("p", `Area: ${areaValue}`),
         makeTextElement("p", `Phone: ${phone}`),
+        ...(!data.distance_available && (!donor.identity_consent || !donor.phone_consent)
+          ? [makeTextElement(
+            "p",
+            `Not shared: ${[
+              ...(!donor.identity_consent ? ["name and area"] : []),
+              ...(!donor.phone_consent ? ["phone number"] : [])
+            ].join(" and ")}. The donor controls these sharing options in their Donor Portal.`,
+            "muted"
+          )]
+          : []),
         makeTextElement(
           "p",
           `Availability status: ${donor.patient_availability_status || donor.availability_status}`
@@ -1075,6 +1085,11 @@ async function searchPatientLiveDonors(event) {
             ? `Selected for request ${request.request_id} · Donor Selected.`
             : `Request ${request.request_id} already has a donor selected.`
         ));
+      } else if (donor.medical_clearance_status === "Medical Clearance Pending") {
+        const reviewButton = makeTextElement("button", "Awaiting Eligibility Review");
+        reviewButton.type = "button";
+        reviewButton.disabled = true;
+        card.append(reviewButton);
       } else {
         const confirmButton = makeTextElement("button", "Confirm Donor");
         confirmButton.type = "button";

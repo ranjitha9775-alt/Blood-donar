@@ -8487,7 +8487,7 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
       'd.last_confirmed_at IS NOT NULL',
       `${DONOR_COOLDOWN_CLEAR_SQL}`,
       `${DONOR_POST_COOLDOWN_CONFIRMATION_SQL}`,
-      `${DONOR_MATCHING_ELIGIBILITY_SQL}`,
+      `NOT ${DONOR_MEDICAL_RESTRICTION_SQL}`,
       `(
         (COALESCE(d.availability_mode, 'general') = 'general'
           AND COALESCE(d.availability_starts_at, d.last_confirmed_at) <= UTC_TIMESTAMP()
@@ -8528,6 +8528,7 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
               CASE WHEN d.public_phone_consent = 1
                 THEN ${DONOR_PHONE_SQL}
                 ELSE NULL END AS phone,
+              CASE WHEN d.public_phone_consent = 1 THEN 1 ELSE 0 END AS phone_consent,
               d.blood_group,
               ${DONOR_CITY_SQL} AS city,
               ${DONOR_STATE_SQL} AS state,
