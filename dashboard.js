@@ -1006,6 +1006,22 @@ async function confirmPatientDonor(donor, button) {
   }
 }
 
+function appendConsentedDonorDetails(card, donor) {
+  card.append(
+    makeTextElement("p", `Donor: ${donor.donor_name || "Name not shared"}.`),
+    makeTextElement(
+      "p",
+      donor.donor_area ? `Place: ${donor.donor_area}.` : "Place not shared."
+    ),
+    makeTextElement(
+      "p",
+      donor.donor_phone
+        ? `Phone: ${donor.donor_phone}.`
+        : "Phone not shared; the donor has not enabled phone-sharing consent."
+    )
+  );
+}
+
 async function searchPatientLiveDonors(event) {
   if (event) event.preventDefault();
   const form = document.getElementById("patientDonorSearchForm");
@@ -1138,18 +1154,10 @@ async function searchPatientLiveDonors(event) {
         );
       } else if (donor.patient_confirmation_status === "confirmed") {
         card.append(
-          makeTextElement("p", "You confirmed this donor.", "status"),
-          makeTextElement("p", `Donor: ${donor.donor_name || "Name not shared"}.`),
-          makeTextElement(
-            "p",
-            donor.donor_area ? `Area: ${donor.donor_area}.` : "Area not shared."
-          ),
-          makeTextElement(
-            "p",
-            donor.donor_phone
-              ? `Phone: ${donor.donor_phone}.`
-              : "Phone not shared; the donor has not enabled phone-sharing consent."
-          ),
+          makeTextElement("p", "You confirmed this donor.", "status")
+        );
+        appendConsentedDonorDetails(card, donor);
+        card.append(
           makeTextElement(
             "p",
             "Contact the treating blood bank to confirm compatibility and eligibility. Donor confirmation does not guarantee donation.",
@@ -1157,9 +1165,10 @@ async function searchPatientLiveDonors(event) {
           )
         );
       } else {
+        appendConsentedDonorDetails(card, donor);
         card.append(makeTextElement(
           "p",
-          "Confirm this donor to see the details they have consented to share.",
+          "Only details the donor consented to share are shown. Confirm this donor to record your selection.",
           "muted"
         ));
         const confirmButton = makeTextElement("button", "Confirm Donor");

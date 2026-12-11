@@ -9280,24 +9280,22 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
     const patientConfirmations = new Map();
     if (donorIds.length) {
       const [confirmations] = await db.execute(
-        `SELECT c.donor_user_id, c.status,
-                CASE WHEN c.status = 'confirmed'
-                          AND (${DONOR_MATCHING_ELIGIBILITY_SQL})
+        `SELECT d.user_id AS donor_user_id, c.status,
+                CASE WHEN (${DONOR_MATCHING_ELIGIBILITY_SQL})
                           AND d.public_identity_consent = 1
                      THEN ${DONOR_NAME_SQL} ELSE NULL END AS donor_name,
-                CASE WHEN c.status = 'confirmed'
-                          AND (${DONOR_MATCHING_ELIGIBILITY_SQL})
+                CASE WHEN (${DONOR_MATCHING_ELIGIBILITY_SQL})
                           AND d.public_identity_consent = 1
                      THEN ${DONOR_AREA_SQL} ELSE NULL END AS donor_area,
-                CASE WHEN c.status = 'confirmed'
-                          AND (${DONOR_MATCHING_ELIGIBILITY_SQL})
+                CASE WHEN (${DONOR_MATCHING_ELIGIBILITY_SQL})
+                          AND d.public_contact_consent = 1
                           AND d.public_phone_consent = 1
                      THEN ${DONOR_PHONE_SQL} ELSE NULL END AS donor_phone
-         FROM patient_donor_confirmations c
-         JOIN donors d ON d.user_id = c.donor_user_id
+         FROM donors d
          JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'
-         WHERE c.patient_user_id = ?
-           AND c.donor_user_id IN (${donorIds.map(() => '?').join(', ')})`,
+         LEFT JOIN patient_donor_confirmations c
+           ON c.donor_user_id = d.user_id AND c.patient_user_id = ?
+         WHERE d.user_id IN (${donorIds.map(() => '?').join(', ')})`,
         [req.user.user_id, ...donorIds]
       );
       for (const confirmation of confirmations) {
@@ -9331,7 +9329,6 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
       })
       : matchingDonors.map((donor) => {
         const confirmation = patientConfirmations.get(String(donor.donor_user_id));
-        const isPatientConfirmed = confirmation?.status === 'confirmed';
         const {
           location_coordinates_encrypted,
           donor_user_id,
@@ -9340,9 +9337,9 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
         return {
           ...publicDonor,
           patient_confirmation_status: confirmation?.status || null,
-          donor_name: isPatientConfirmed ? confirmation.donor_name : null,
-          donor_area: isPatientConfirmed ? confirmation.donor_area : null,
-          donor_phone: isPatientConfirmed ? confirmation.donor_phone : null,
+          donor_name: confirmation?.donor_name || null,
+          donor_area: confirmation?.donor_area || null,
+          donor_phone: confirmation?.donor_phone || null,
           contact_token: createDonorContactToken(
             donor_user_id,
             req.user.user_id,
