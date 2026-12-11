@@ -1760,6 +1760,13 @@ async function initializePortalSchemaCompatibility() {
   await db.query('ALTER TABLE blood_requests MODIFY COLUMN urgency VARCHAR(32) NOT NULL DEFAULT \'urgent\'');
   await db.query('ALTER TABLE blood_requests MODIFY COLUMN status VARCHAR(32) NOT NULL DEFAULT \'open\'');
   for (const [name, definition] of [
+    ['requester_user_id', `${userIdType} NULL`],
+    ['patient_name', "VARCHAR(100) NOT NULL DEFAULT ''"],
+    ['units_needed', 'INT UNSIGNED NOT NULL DEFAULT 1'],
+    ['hospital_name', "VARCHAR(150) NOT NULL DEFAULT ''"],
+    ['hospital_address', "VARCHAR(180) NOT NULL DEFAULT ''"],
+    ['contact_phone', "VARCHAR(20) NOT NULL DEFAULT ''"],
+    ['needed_by', 'DATETIME NULL'],
     ['user_id', `${userIdType} NULL`],
     ['patient_reference', 'VARCHAR(100) NULL'],
     ['units', 'INT UNSIGNED NULL'],
@@ -8583,18 +8590,17 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
       const stateFilter = state
         ? `AND ${normalizedLocationSql(DONOR_STATE_SQL)} = LOWER(?)`
         : '';
-      const areaFilter = area
-        ? `AND ${normalizedLocationSql(DONOR_AREA_SQL)} = LOWER(?)`
-        : '';
       const [diagnostics] = await db.execute(
         `SELECT COUNT(*) AS location_and_blood_group_matches,
-                COALESCE(SUM(d.available = 1), 0) AS marked_available,
+                COALESCE(SUM(d.available = 1 AND d.availability_status = 'available'), 0) AS marked_available,
                 COALESCE(SUM(d.last_confirmed_at IS NOT NULL), 0) AS confirmed,
                 COALESCE(SUM(d.public_contact_consent = 1), 0) AS search_consent,
                 COALESCE(SUM(
                   ${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL} IS NULL
                   OR ${DONOR_EFFECTIVE_NEXT_ELIGIBLE_SQL} <= UTC_DATE()
                 ), 0) AS cooldown_clear,
+                COALESCE(SUM(${DONOR_POST_COOLDOWN_CONFIRMATION_SQL}), 0) AS confirmed_after_cooldown,
+                COALESCE(SUM(NOT ${DONOR_MEDICAL_RESTRICTION_SQL}), 0) AS no_medical_restriction,
                 COALESCE(SUM(${DONOR_MATCHING_ELIGIBILITY_SQL}), 0) AS medically_eligible,
                 COALESCE(SUM(
                   (COALESCE(d.availability_mode, 'general') = 'general'
@@ -8633,9 +8639,8 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
          JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'
          WHERE d.blood_group IN (${compatibleBloodGroups.map(() => '?').join(', ')})
            AND ${normalizedLocationSql(DONOR_CITY_SQL)} = LOWER(?)
-           ${stateFilter}
-           ${areaFilter}`,
-        [...compatibleBloodGroups, city, ...(state ? [state] : []), ...(area ? [area] : [])]
+           ${stateFilter}`,
+        [...compatibleBloodGroups, city, ...(state ? [state] : [])]
       );
       searchDiagnostics = Object.fromEntries(
         Object.entries(diagnostics[0]).map(([key, value]) => [key, Number(value)])

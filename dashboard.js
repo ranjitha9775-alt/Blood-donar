@@ -976,9 +976,43 @@ async function searchPatientLiveDonors(event) {
     if (searchId !== patientLiveAvailabilitySearchId) return;
     if (!data.donors.length) {
       results.replaceChildren();
-      message.textContent = data.distance_available
-        ? `No opted-in, eligible donors were found within ${data.radius_km} km. Use city/area matching or refresh later.`
-        : "No available donors found for your selected blood group in this city/state. Same-area donors are prioritized; matches from the rest of the city remain eligible.";
+      const diagnostics = data.search_diagnostics;
+      if (data.distance_available) {
+        message.textContent =
+          `No opted-in donors were found within ${data.radius_km} km. Use city/area matching or refresh later.`;
+      } else if (diagnostics && diagnostics.location_and_blood_group_matches === 0) {
+        message.textContent =
+          "No registered donors with a compatible blood group were found in this city/state. Check the selected group and location.";
+      } else if (diagnostics) {
+        const blockers = [];
+        if (diagnostics.marked_available === 0) {
+          blockers.push("Matching donors have not confirmed Available.");
+        }
+        if (diagnostics.confirmed === 0) {
+          blockers.push("Matching donors have no availability confirmation.");
+        }
+        if (diagnostics.search_consent === 0) {
+          blockers.push("Matching donors have not opted in to patient search.");
+        }
+        if (diagnostics.cooldown_clear === 0) {
+          blockers.push("Matching donors are still in their recovery waiting period.");
+        }
+        if (diagnostics.confirmed_after_cooldown === 0) {
+          blockers.push("Donors who completed recovery need to confirm availability again.");
+        }
+        if (diagnostics.current_confirmation === 0) {
+          blockers.push("Matching donors have no current confirmation for today.");
+        }
+        if (diagnostics.no_medical_restriction === 0) {
+          blockers.push("Matching donors have a current medical restriction or a donation report awaiting review.");
+        }
+        message.textContent = blockers.length
+          ? blockers.join(" ")
+          : "No donors passed all current availability and safety checks. Verify the city/state, blood group, donor consent, and current availability.";
+      } else {
+        message.textContent =
+          "No available donors found for your selected blood group in this city/state. Same-area donors are prioritized; matches from the rest of the city remain eligible.";
+      }
       document.getElementById("requestBlood").value = document.getElementById("searchBloodGroup").value;
       document.getElementById("requestCity").value = document.getElementById("searchCity").value.trim();
       document.getElementById("requestDistrict").value = document.getElementById("searchArea").value.trim() ||
