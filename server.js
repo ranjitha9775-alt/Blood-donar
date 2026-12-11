@@ -6730,6 +6730,61 @@ app.get('/api/availability/status', requireDatabase, requireSession, async (req,
   }
 });
 
+app.patch('/api/donor/sharing-consent', requireDatabase, requireSession,
+  rateLimit(20, 15 * 60 * 1000), async (req, res) => {
+    if (req.user.role !== 'donor') {
+      return res.status(403).json({ message: 'Only donor accounts can update donor-sharing consent.' });
+    }
+    const {
+      public_contact_consent: publicContactConsent,
+      public_identity_consent: publicIdentityConsent,
+      public_phone_consent: publicPhoneConsent
+    } = req.body || {};
+    if (typeof publicContactConsent !== 'boolean' ||
+        typeof publicIdentityConsent !== 'boolean' ||
+        typeof publicPhoneConsent !== 'boolean') {
+      return res.status(400).json({ message: 'Choose valid donor information-sharing preferences.' });
+    }
+    if (!publicContactConsent && (publicIdentityConsent || publicPhoneConsent)) {
+      return res.status(400).json({
+        message: 'Enable patient Live Donor Search before sharing your name, place, or phone.'
+      });
+    }
+    try {
+      const [[donor]] = await db.execute(
+        'SELECT user_id FROM donors WHERE user_id = ? LIMIT 1',
+        [req.user.user_id]
+      );
+      if (!donor) {
+        return res.status(404).json({ message: 'No donor profile is linked to this account.' });
+      }
+      await db.execute(
+        `UPDATE donors
+         SET public_contact_consent = ?,
+             public_identity_consent = ?,
+             public_phone_consent = ?
+         WHERE user_id = ?`,
+        [
+          publicContactConsent ? 1 : 0,
+          publicIdentityConsent ? 1 : 0,
+          publicPhoneConsent ? 1 : 0,
+          req.user.user_id
+        ]
+      );
+      res.set('Cache-Control', 'no-store');
+      res.json({
+        public_contact_consent: publicContactConsent,
+        public_identity_consent: publicIdentityConsent,
+        public_phone_consent: publicPhoneConsent,
+        message: 'Your donor-sharing choices are saved. You can change or withdraw them at any time.'
+      });
+    } catch (error) {
+      console.error('Donor sharing consent update failed:', error.code || error.message);
+      res.status(500).json({ message: 'Could not save your donor-sharing choices.' });
+    }
+  }
+);
+
 app.post('/api/availability/status', requireDatabase, requireSession, rateLimit(10, 15 * 60 * 1000), async (req, res) => {
   if (req.user.role !== 'donor') {
     return res.status(403).json({ message: 'Only donor accounts can manage donor availability.' });

@@ -444,6 +444,43 @@ async function saveDonorAvailability(status, options = {}) {
   }
 }
 
+async function saveDonorSharingConsent() {
+  const button = document.getElementById("agreeDonorSharingConsent");
+  const message = document.getElementById("availabilityMessage");
+  const publicContactConsent = document.getElementById("publicContactConsent").checked;
+  const publicIdentityConsent = document.getElementById("publicIdentityConsent").checked;
+  const publicPhoneConsent = document.getElementById("publicPhoneConsent").checked;
+  if (!publicContactConsent && (publicIdentityConsent || publicPhoneConsent)) {
+    message.textContent =
+      "Enable patient Live Donor Search before agreeing to share your name, place, or phone.";
+    return;
+  }
+  button.disabled = true;
+  message.textContent = "Saving your sharing consent…";
+  try {
+    const result = await requestJson("/api/donor/sharing-consent", {
+      method: "PATCH",
+      body: JSON.stringify({
+        public_contact_consent: publicContactConsent,
+        public_identity_consent: publicIdentityConsent,
+        public_phone_consent: publicPhoneConsent
+      })
+    });
+    document.getElementById("publicContactConsent").checked =
+      result.public_contact_consent;
+    document.getElementById("publicIdentityConsent").checked =
+      result.public_identity_consent;
+    document.getElementById("publicPhoneConsent").checked =
+      result.public_phone_consent;
+    message.textContent = result.message;
+  } catch (error) {
+    console.error("Donor sharing consent could not be saved:", error);
+    message.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
 async function loadDonorHealthScreening() {
   const status = document.getElementById("healthScreeningStatus");
   const message = document.getElementById("healthScreeningMessage");
@@ -1709,6 +1746,7 @@ document.getElementById("logout-button").addEventListener("click", async () => {
 document.getElementById("availabilityToggle")?.addEventListener("click", () => {
   saveDonorAvailability("available");
 });
+document.getElementById("agreeDonorSharingConsent")?.addEventListener("click", saveDonorSharingConsent);
 
 function openUnavailabilityDialog() {
   document.getElementById("unavailabilityMessage").textContent = "";

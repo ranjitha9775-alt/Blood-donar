@@ -110,6 +110,7 @@ Schema changes are tracked under `migrations/`; the additive donor account-statu
 ### Availability and request API
 
 - `GET /api/availability/status`, `POST /api/availability/status` — authenticated donor status. The donor portal submits Available/Not Available and sharing-consent choices; new Available confirmations receive a server-generated 42-hour current window. Legacy `selected_dates` API records remain supported and are not deleted. Phone sharing defaults to off and is independent of name/area consent.
+- `PATCH /api/donor/sharing-consent` — authenticated donor-only save/withdrawal for patient search, identity, and phone-sharing consent. This changes sharing preferences without resetting the donor's current availability confirmation.
 - `POST /api/register` — donor registrations must state whether the donor has donated before and provide a valid non-future date when applicable. Dates are recorded as pending staff verification; an active applicable recovery interval sets `donors.account_status` to `LOCKED`.
 - `GET /api/donor/eligibility-portal` — returns the donor's current account-lock state, date eligible for review, and remaining waiting days. The account moves to `REVIEW REQUIRED` when `eligible_for_review_at` is reached; eligibility still requires review.
 - `GET /api/donors/search`, `GET /api/availability`, `GET /api/availability/count` — recalculate eligibility before returning results and exclude locked donors server-side, irrespective of an earlier availability setting.
