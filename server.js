@@ -16,6 +16,7 @@ const {
   getCompatibleDonorBloodGroups
 } = require('./blood-group-utils');
 const { canAccessBloodBankPortal } = require('./authorization-utils');
+const { getEligibilityDecisionReadiness } = require('./blood-bank-eligibility-review-utils');
 const {
   normalizeStaffAccessApplication,
   normalizeStaffAccessReview
@@ -7940,6 +7941,105 @@ app.post('/api/blood-bank/health-screenings/:screeningId/review', requireDatabas
     res.status(500).json({ message: 'Could not save the screening review.' });
   }
 });
+
+app.get('/api/blood-bank/donors/overview', requireDatabase, requireSession,
+  requireBloodBankStaff, async (req, res) => {
+    const page = req.query.page === undefined ? 1 : Number(req.query.page);
+    const pageSize = 100;
+    if (!Number.isSafeInteger(page) || page < 1 || page > 1000000) {
+      return res.status(400).json({ message: 'Choose a valid donor-list page.' });
+    }
+    try {
+      await refreshDonorEligibilityStatuses();
+      const [[count]] = await db.execute(
+        `SELECT COUNT(*) AS total
+         FROM donors d
+         JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'`
+      );
+      const total = Number(count.total);
+      const totalPages = Math.ceil(total / pageSize);
+      const offset = (page - 1) * pageSize;
+      const [rows] = await db.execute(
+        `SELECT d.user_id AS donor_user_id, u.full_name, d.blood_group, d.age, d.gender,
+                COALESCE(NULLIF(d.city, ''), u.city) AS city,
+                COALESCE(NULLIF(d.state, ''), u.state) AS state,
+                d.has_donated_before, d.eligibility_status,
+                DATE_FORMAT(${DONOR_REPORTED_LAST_DONATION_SQL}, '%Y-%m-%d') AS last_donation_date,
+                DATE_FORMAT(${DONOR_REPORTED_NEXT_ELIGIBLE_SQL}, '%Y-%m-%d') AS next_eligible_date,
+                (SELECT hs.review_status FROM donor_health_screenings hs
+                 WHERE hs.donor_user_id = d.user_id
+                 ORDER BY hs.submitted_at DESC, hs.screening_id DESC LIMIT 1) AS latest_screening_status,
+                (SELECT hs.health_data_consent_at IS NOT NULL FROM donor_health_screenings hs
+                 WHERE hs.donor_user_id = d.user_id
+                 ORDER BY hs.submitted_at DESC, hs.screening_id DESC LIMIT 1) AS screening_has_consent,
+                (SELECT DATE_FORMAT(hs.submitted_at, '%Y-%m-%dT%H:%i:%sZ')
+                 FROM donor_health_screenings hs
+                 WHERE hs.donor_user_id = d.user_id
+                 ORDER BY hs.submitted_at DESC, hs.screening_id DESC LIMIT 1) AS screening_submitted_at,
+                (SELECT hs.responses FROM donor_health_screenings hs
+                 WHERE hs.donor_user_id = d.user_id
+                 ORDER BY hs.submitted_at DESC, hs.screening_id DESC LIMIT 1) AS screening_responses,
+                DATE_FORMAT(
+                  (SELECT MAX(dh.verified_at) FROM donor_donation_history dh
+                   WHERE dh.donor_user_id = d.user_id AND dh.verification_status = 'verified'),
+                  '%Y-%m-%dT%H:%i:%sZ'
+                ) AS latest_verified_at,
+                DATE_FORMAT(
+                  GREATEST(
+                    COALESCE(
+                      (SELECT MAX(dh.verified_at) FROM donor_donation_history dh
+                       WHERE dh.donor_user_id = d.user_id AND dh.verification_status = 'verified'),
+                      '1000-01-01 00:00:00'
+                    ),
+                    COALESCE(${DONOR_EFFECTIVE_LAST_DONATION_SQL}, '1000-01-01 00:00:00')
+                  ),
+                  '%Y-%m-%dT%H:%i:%sZ'
+                ) AS screening_since,
+                EXISTS (
+                  SELECT 1 FROM donor_reported_donations report
+                  WHERE report.donor_user_id = d.user_id AND report.report_status = 'pending'
+                ) AS has_pending_donation_report,
+                (SELECT er.decision FROM donor_eligibility_reviews er
+                 WHERE er.donor_user_id = d.user_id
+                 ORDER BY er.reviewed_at DESC, er.review_id DESC LIMIT 1) AS latest_decision,
+                (SELECT DATE_FORMAT(er.reviewed_at, '%Y-%m-%dT%H:%i:%sZ')
+                 FROM donor_eligibility_reviews er
+                 WHERE er.donor_user_id = d.user_id
+                 ORDER BY er.reviewed_at DESC, er.review_id DESC LIMIT 1) AS latest_reviewed_at
+         FROM donors d
+         JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'
+         ORDER BY u.full_name, d.user_id
+         LIMIT ? OFFSET ?`,
+        [pageSize, offset]
+      );
+      const today = new Date().toISOString().slice(0, 10);
+      const donors = rows.map(row => {
+        const readiness = getEligibilityDecisionReadiness({
+          ...row,
+          latest_screening_status: row.latest_screening_status || 'Not submitted'
+        }, today);
+        const hasScreeningConsent = Boolean(row.screening_has_consent);
+        return {
+          ...row,
+          screening_responses: hasScreeningConsent
+            ? decryptHealthResponses(row.screening_responses)
+            : null,
+          can_review_eligibility: readiness.canReview,
+          decision_readiness_reason: readiness.reason
+        };
+      });
+      res.set('Cache-Control', 'no-store');
+      res.json({ donors, page, page_size: pageSize, total, total_pages: totalPages });
+    } catch (error) {
+      console.error('Blood-bank donor overview lookup failed:', error.code || error.message);
+      res.status(error.message.includes('HEALTH_DATA_ENCRYPTION_KEY') ? 503 : 500).json({
+        message: error.message.includes('HEALTH_DATA_ENCRYPTION_KEY')
+          ? error.message
+          : 'Could not load the donor overview.'
+      });
+    }
+  }
+);
 
 app.get('/api/blood-bank/donors/eligibility', requireDatabase, requireSession, requireBloodBankStaff, async (req, res) => {
   try {

@@ -26,6 +26,8 @@
     textarea { width: 100%; min-height: 72px; box-sizing: border-box; padding: 10px; border: 1px solid #dfe2e8; border-radius: 8px; font: inherit; }
     .status { color: #656c78; font-size: 13px; }
     .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    .pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; }
+    .pagination button:disabled { opacity: .55; cursor: not-allowed; }
     .not-cleared { background: #545c68; }
     [hidden] { display: none !important; }
   </style>
@@ -49,10 +51,15 @@
       <div id="screenings" aria-live="polite"></div>
     </section>
     <section class="card" aria-labelledby="eligibilityTitle">
-      <h2 id="eligibilityTitle">Final eligibility decisions</h2>
-      <p class="muted">Choose Approved, Waiting, or Not approved after reviewing the current screening and donation history. Approved donors must reconfirm availability before appearing in patient search.</p>
+      <h2 id="eligibilityTitle">All registered donors and eligibility decisions</h2>
+      <p class="muted">The overview lists all donors. Review consented screening details here; final decisions are enabled only after screening, recovery, and donation-history requirements are satisfied. Approved donors must reconfirm availability before appearing in patient search.</p>
       <p id="eligibilityMessage" class="message" aria-live="polite"></p>
       <div id="eligibilityQueue" aria-live="polite"></div>
+      <div id="donorOverviewPagination" class="pagination" hidden>
+        <button id="donorOverviewPrevious" type="button">Previous</button>
+        <span id="donorOverviewPageLabel" class="muted"></span>
+        <button id="donorOverviewNext" type="button">Next</button>
+      </div>
     </section>
   </main>
   <script src="/portal-nav.js" defer></script>
