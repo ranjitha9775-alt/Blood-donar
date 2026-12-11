@@ -252,8 +252,13 @@ async function loadDonorDonationHistory() {
       temporarily_ineligible: "REVIEW REQUIRED",
       medical_review_required: "REVIEW REQUIRED"
     };
+    const staffDecisionLabels = {
+      eligible: "APPROVED",
+      deferred: "NOT APPROVED"
+    };
+    const staffDecision = staffDecisionLabels[data.review.staff_decision] || "WAITING FOR STAFF";
     document.getElementById("donationEligibilitySummary").textContent =
-      `Status: ${statusLabels[eligibility.status] || "Medical Review Required"} · Recovery progress ${eligibility.recovery_progress_percent}% · Live matching: ${eligibility.can_appear_in_live_matching ? "available if you confirm availability" : "not currently available"} · Review request: ${data.review.request_status.replaceAll("_", " ")}.`;
+      `Staff decision: ${staffDecision} · Eligibility status: ${statusLabels[eligibility.status] || "Medical Review Required"} · Recovery progress ${eligibility.recovery_progress_percent}% · Live matching: ${eligibility.can_appear_in_live_matching ? "available if you confirm availability" : "not currently available"} · Review request: ${data.review.request_status.replaceAll("_", " ")}.`;
     if (!data.donations.length) {
       rows.replaceChildren(makeTextElement("p", "No verified donation records yet.", "muted"));
       return;

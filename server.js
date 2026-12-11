@@ -958,8 +958,19 @@ app.get('/blood-bank-review.html', requireDatabase, requireDashboardSession, (re
   res.set('Cache-Control', 'no-store');
   res.sendFile(path.join(__dirname, 'blood-bank-review.html'));
 });
+app.get('/blood-bank-donor-approval.html', requireDatabase, requireDashboardSession, (req, res) => {
+  if (req.user.role !== 'blood_bank') {
+    return res.redirect('/login?next=%2Fblood-bank-donor-approval.html&required_role=blood_bank');
+  }
+  res.set('Cache-Control', 'no-store');
+  res.sendFile(path.join(__dirname, 'blood-bank-donor-approval.html'));
+});
 app.get('/blood-bank-portal.html', requireDatabase, requireDashboardSession,
   serveAccountDashboard('blood_bank', 'blood-bank-portal.html'));
+app.get('/blood-bank-donor-approval.js', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.sendFile(path.join(__dirname, 'blood-bank-donor-approval.js'));
+});
 app.get('/blood-bank-review.js', (req, res) => {
   res.sendFile(path.join(__dirname, 'blood-bank-review.js'));
 });

@@ -175,8 +175,8 @@
       instructions.hidden = !requestInstructionText && !staffInstructionText;
       instructions.textContent = [requestInstructionText, staffInstructionText].filter(Boolean).join(" · ");
       document.getElementById("staffDecision").textContent = review.staff_decision
-        ? `Staff decision: ${review.staff_decision === "eligible" ? "Eligibility confirmed" : "Temporarily ineligible"} · ${review.staff_reviewed_by || "Authorized staff"} · ${review.staff_reviewed_at ? new Date(review.staff_reviewed_at).toLocaleString() : "date unavailable"}`
-        : "No staff eligibility decision recorded.";
+        ? `Staff decision: ${review.staff_decision === "eligible" ? "APPROVED — ELIGIBLE" : "NOT APPROVED — DEFERRED"} · ${review.staff_reviewed_by || "Authorized staff"} · ${review.staff_reviewed_at ? new Date(review.staff_reviewed_at).toLocaleString() : "date unavailable"}`
+        : "Staff decision: WAITING — no eligibility approval recorded.";
       const requestButton = document.getElementById("requestReview");
       requestButton.hidden = !summary.can_request_review;
       requestButton.onclick = submitReviewRequest;

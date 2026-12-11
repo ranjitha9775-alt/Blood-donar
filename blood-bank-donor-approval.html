@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Donor Eligibility Approval — LifeDrop</title>
+  <link rel="stylesheet" href="/portal-nav.css">
+  <style>
+    :root { color-scheme: light; font-family: Arial, sans-serif; color: #20242b; background: #f5f6f8; }
+    body { margin: 0; }
+    header { background: white; border-bottom: 1px solid #e2e5ea; }
+    .nav, main { width: min(100% - 32px, 1000px); margin: auto; }
+    .nav { min-height: 58px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .brand { color: #252932; font-weight: 750; text-decoration: none; }
+    .brand span { color: #bd2939; }
+    button { min-height: 40px; padding: 0 14px; border: 0; border-radius: 8px; background: #b82335; color: white; font: inherit; font-weight: 700; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: wait; }
+    main { padding: 25px 0 50px; }
+    .card { margin: 16px 0; padding: 20px; border: 1px solid #e2e5ea; border-radius: 12px; background: white; }
+    .muted, .message { color: #656c78; font-size: 14px; line-height: 1.5; }
+    .screening, .request { padding: 16px 0; border-top: 1px solid #e7e9ed; }
+    .screening:first-child, .request:first-child { border-top: 0; }
+    .answers { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; }
+    .answer { padding: 10px; border-radius: 8px; background: #f7f8fa; }
+    label { display: block; margin: 12px 0 5px; font-size: 13px; font-weight: 700; }
+    textarea { width: 100%; min-height: 72px; box-sizing: border-box; padding: 10px; border: 1px solid #dfe2e8; border-radius: 8px; font: inherit; }
+    .status { color: #656c78; font-size: 13px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    .not-cleared { background: #545c68; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="nav">
+      <button class="site-nav-toggle" data-site-nav-toggle type="button" aria-expanded="false" aria-label="Open navigation">☰</button>
+      <a class="brand" href="/">Life<span>Drop</span> Donor approval</a>
+      <nav class="site-nav-links" data-site-nav aria-label="Main navigation"></nav>
+      <button id="logout-button" type="button" hidden>Log out</button>
+    </div>
+  </header>
+  <main>
+    <h1>Donor screening and eligibility approval</h1>
+    <p class="muted">This dedicated workspace is for authorized blood-bank staff. Review the current screening first, then make a separate medical eligibility decision when the donor is ready. A patient or donor cannot approve medical eligibility.</p>
+    <section class="card" aria-labelledby="screeningTitle">
+      <h2 id="screeningTitle">Pending donor health screenings</h2>
+      <p class="muted">Mark a screening cleared only after staff review. Clearing a screening alone does not make the donor eligible.</p>
+      <p id="screeningMessage" class="message" aria-live="polite">Checking staff access…</p>
+      <div id="screenings" aria-live="polite"></div>
+    </section>
+    <section class="card" aria-labelledby="eligibilityTitle">
+      <h2 id="eligibilityTitle">Final eligibility decisions</h2>
+      <p class="muted">Choose Approved, Waiting, or Not approved after reviewing the current screening and donation history. Approved donors must reconfirm availability before appearing in patient search.</p>
+      <p id="eligibilityMessage" class="message" aria-live="polite"></p>
+      <div id="eligibilityQueue" aria-live="polite"></div>
+    </section>
+  </main>
+  <script src="/portal-nav.js" defer></script>
+  <script src="/blood-bank-donor-approval.js" defer></script>
+</body>
+</html>
