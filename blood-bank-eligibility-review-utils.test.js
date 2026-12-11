@@ -25,6 +25,15 @@ test("final eligibility decisions are enabled for a cleared, consented, reviewab
   );
 });
 
+test("unreadable consented screening details block final eligibility decisions", () => {
+  const readiness = getEligibilityDecisionReadiness({
+    ...readyDonor,
+    screening_responses_unavailable: true
+  }, "2026-12-11");
+  assert.equal(readiness.canReview, false);
+  assert.match(readiness.reason, /details are unreadable/);
+});
+
 test("final decisions stay locked for incomplete screening and recovery requirements", () => {
   assert.equal(getEligibilityDecisionReadiness({
     ...readyDonor,

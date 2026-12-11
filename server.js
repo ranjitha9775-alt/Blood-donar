@@ -8013,21 +8013,40 @@ app.get('/api/blood-bank/donors/overview', requireDatabase, requireSession,
         [pageSize, offset]
       );
       const today = new Date().toISOString().slice(0, 10);
+      let unreadableScreeningCount = 0;
+      let firstScreeningDecryptionError = null;
       const donors = rows.map(row => {
+        const hasScreeningConsent = Boolean(row.screening_has_consent);
+        let screeningResponses = null;
+        let screeningResponsesUnavailable = false;
+        if (hasScreeningConsent) {
+          try {
+            screeningResponses = decryptHealthResponses(row.screening_responses);
+          } catch (error) {
+            screeningResponsesUnavailable = true;
+            unreadableScreeningCount += 1;
+            firstScreeningDecryptionError ||= error;
+          }
+        }
         const readiness = getEligibilityDecisionReadiness({
           ...row,
-          latest_screening_status: row.latest_screening_status || 'Not submitted'
+          latest_screening_status: row.latest_screening_status || 'Not submitted',
+          screening_responses_unavailable: screeningResponsesUnavailable
         }, today);
-        const hasScreeningConsent = Boolean(row.screening_has_consent);
         return {
           ...row,
-          screening_responses: hasScreeningConsent
-            ? decryptHealthResponses(row.screening_responses)
-            : null,
+          screening_responses: screeningResponses,
+          screening_responses_unavailable: screeningResponsesUnavailable,
           can_review_eligibility: readiness.canReview,
           decision_readiness_reason: readiness.reason
         };
       });
+      if (firstScreeningDecryptionError) {
+        console.error(
+          `Blood-bank donor overview could not decrypt screening details for ${unreadableScreeningCount} donor(s):`,
+          firstScreeningDecryptionError.code || firstScreeningDecryptionError.message
+        );
+      }
       res.set('Cache-Control', 'no-store');
       res.json({ donors, page, page_size: pageSize, total, total_pages: totalPages });
     } catch (error) {
@@ -8109,7 +8128,7 @@ app.post('/api/blood-bank/donors/:donorId/eligibility', requireDatabase, require
     try {
       await connection.beginTransaction();
       const [[screening]] = await connection.execute(
-        `SELECT screening_id, review_status, submitted_at, health_data_consent_at
+        `SELECT screening_id, review_status, submitted_at, health_data_consent_at, responses
          FROM donor_health_screenings
          WHERE donor_user_id = ?
          ORDER BY submitted_at DESC, screening_id DESC LIMIT 1 FOR UPDATE`,
@@ -8118,6 +8137,15 @@ app.post('/api/blood-bank/donors/:donorId/eligibility', requireDatabase, require
       if (!screening || screening.review_status !== 'Cleared' || !screening.health_data_consent_at) {
         await connection.rollback();
         return res.status(409).json({ message: 'The donor must have a current screening reviewed by staff before an eligibility decision.' });
+      }
+      try {
+        decryptHealthResponses(screening.responses);
+      } catch (error) {
+        await connection.rollback();
+        console.error('Donor eligibility review blocked by unreadable screening details:', error.code || error.message);
+        return res.status(409).json({
+          message: 'The saved health screening could not be read. An administrator must resolve this before a final eligibility decision.'
+        });
       }
       const [[donor]] = await connection.execute(
         `SELECT d.user_id, d.has_donated_before,

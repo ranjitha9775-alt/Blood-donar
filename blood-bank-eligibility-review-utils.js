@@ -13,6 +13,12 @@ function getEligibilityDecisionReadiness(donor, today) {
   if (!Number(donor.screening_has_consent)) {
     return { canReview: false, reason: "A current screening with donor consent is required." };
   }
+  if (donor.screening_responses_unavailable) {
+    return {
+      canReview: false,
+      reason: "Saved screening details are unreadable; an administrator must resolve this before final review."
+    };
+  }
   if (Number(donor.has_pending_donation_report)) {
     return { canReview: false, reason: "A donor-reported donation is waiting for verification." };
   }

@@ -168,6 +168,12 @@ function renderDonorOverviewRow(donor) {
     summary.textContent = "View consented health screening details";
     details.append(summary, renderScreeningAnswers(donor.screening_responses));
     row.append(details);
+  } else if (donor.screening_responses_unavailable) {
+    row.append(textElement(
+      "p",
+      "Saved screening details could not be read. An administrator must resolve this before staff can make a final decision.",
+      "status"
+    ));
   } else {
     row.append(textElement("p", "No consented screening details are available.", "status"));
   }
@@ -254,8 +260,10 @@ async function loadEligibilityQueue(page = overviewPage) {
     document.getElementById("donorOverviewPrevious").disabled = overviewPage <= 1;
     document.getElementById("donorOverviewNext").disabled = overviewPage >= overviewTotalPages;
     const readyCount = donors.filter(donor => donor.can_review_eligibility).length;
-    message.textContent =
-      `${donors.length} donor(s) on this page · ${readyCount} ready for a final staff decision.`;
+    const unreadableCount = donors.filter(donor => donor.screening_responses_unavailable).length;
+    message.textContent = unreadableCount
+      ? `${donors.length} donor(s) on this page · ${readyCount} ready for a final staff decision · ${unreadableCount} screening(s) unreadable.`
+      : `${donors.length} donor(s) on this page · ${readyCount} ready for a final staff decision.`;
   } catch (error) {
     console.error("Could not load donor eligibility queue:", error);
     message.textContent = error.message;
