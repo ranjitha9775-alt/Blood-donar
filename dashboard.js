@@ -1086,10 +1086,14 @@ async function searchPatientLiveDonors(event) {
             : `Request ${request.request_id} already has a donor selected.`
         ));
       } else if (donor.medical_clearance_status === "Medical Clearance Pending") {
-        const reviewButton = makeTextElement("button", "Awaiting Eligibility Review");
-        reviewButton.type = "button";
-        reviewButton.disabled = true;
-        card.append(reviewButton);
+        card.append(
+          makeTextElement("p", "Awaiting Eligibility Review", "status"),
+          makeTextElement(
+            "p",
+            "Only authorized staff can complete this review. Donor selection is unavailable until eligibility is approved.",
+            "muted"
+          )
+        );
       } else {
         const confirmButton = makeTextElement("button", "Confirm Donor");
         confirmButton.type = "button";
