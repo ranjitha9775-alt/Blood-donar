@@ -147,6 +147,13 @@ async function loadEligibilityQueue() {
       notes.setAttribute("aria-label", "Eligibility review notes");
       const actions = document.createElement("div");
       actions.className = "actions";
+      const waitingButton = textElement("button", "Waiting");
+      waitingButton.type = "button";
+      waitingButton.addEventListener("click", () => {
+        message.textContent =
+          `${donor.full_name}: eligibility decision remains waiting. No approval was recorded; this donor remains excluded from patient matching.`;
+      });
+      actions.append(waitingButton);
       for (const [decision, label] of [
         ["eligible", "Approve as eligible"],
         ["deferred", "Not approved (defer)"]

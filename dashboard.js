@@ -1117,11 +1117,20 @@ async function searchPatientLiveDonors(event) {
           : [])
       );
       if (donor.medical_clearance_status === "Medical Clearance Pending") {
-        card.append(makeTextElement(
-          "p",
-          "Patient confirmation is unavailable until authorized staff approve eligibility and the donor reconfirms availability.",
-          "muted"
-        ));
+        const confirmButton = makeTextElement(
+          "button",
+          "Confirm Donor (awaiting staff approval)"
+        );
+        confirmButton.type = "button";
+        confirmButton.disabled = true;
+        card.append(
+          makeTextElement(
+            "p",
+            "Staff must approve eligibility and the donor must reconfirm availability before patient confirmation is enabled.",
+            "muted"
+          ),
+          confirmButton
+        );
       } else if (donor.patient_confirmation_status === "confirmed") {
         card.append(
           makeTextElement("p", "You confirmed this donor.", "status"),
@@ -1533,6 +1542,7 @@ async function loadDashboard() {
       document.getElementById("emergencyRequestsCard").hidden = false;
       await loadDonorEmergencyRequests();
       window.setInterval(loadDonorAvailability, 15000);
+      window.setInterval(loadDonorDonationHistory, 30000);
       window.setInterval(loadDonorEmergencyRequests, 30000);
     } else {
       document.getElementById("searchCity").value = user.city || "Mysuru";
