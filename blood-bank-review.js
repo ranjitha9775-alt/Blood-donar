@@ -73,16 +73,25 @@ function renderScreening(screening) {
     const button = textElement("button", buttonText, className);
     button.type = "button";
     button.addEventListener("click", async () => {
-      button.disabled = true;
+      const buttons = [...actions.querySelectorAll("button")];
+      buttons.forEach(actionButton => {
+        actionButton.disabled = true;
+      });
       try {
-        await requestJson(`/api/blood-bank/health-screenings/${screening.screening_id}/review`, {
+        const result = await requestJson(`/api/blood-bank/health-screenings/${screening.screening_id}/review`, {
           method: "POST",
           body: JSON.stringify({ review_status: reviewStatus, review_notes: notes.value.trim() })
         });
-        await loadScreenings();
+        await Promise.all([loadScreenings(), loadEligibilityQueue()]);
+        document.getElementById("reviewMessage").textContent =
+          `${result.message}${reviewStatus === "Cleared"
+            ? " If the donor meets the review requirements, make a separate final eligibility decision in the queue below."
+            : ""}`;
       } catch (error) {
         document.getElementById("reviewMessage").textContent = error.message;
-        button.disabled = false;
+        buttons.forEach(actionButton => {
+          actionButton.disabled = false;
+        });
       }
     });
     actions.append(button);
@@ -112,7 +121,11 @@ async function loadEligibilityQueue() {
   try {
     const { donors } = await requestJson("/api/blood-bank/donors/eligibility");
     if (!donors.length) {
-      container.replaceChildren(textElement("p", "No reviewed screenings awaiting a separate eligibility decision.", "muted"));
+      container.replaceChildren(textElement(
+        "p",
+        "No donors are ready for a final decision. A screening must be cleared, the recovery period must be complete, and donation history must be verified.",
+        "muted"
+      ));
       message.textContent = "";
       return;
     }
@@ -125,6 +138,7 @@ async function loadEligibilityQueue() {
       );
       const notes = document.createElement("textarea");
       notes.maxLength = 500;
+      notes.placeholder = "Optional decision notes (500 characters max)";
       notes.setAttribute("aria-label", "Eligibility review notes");
       const actions = document.createElement("div");
       actions.className = "actions";
@@ -132,16 +146,24 @@ async function loadEligibilityQueue() {
         const button = textElement("button", label);
         button.type = "button";
         button.addEventListener("click", async () => {
-          button.disabled = true;
+          const buttons = [...actions.querySelectorAll("button")];
+          buttons.forEach(actionButton => {
+            actionButton.disabled = true;
+          });
           try {
-            await requestJson(`/api/blood-bank/donors/${donor.donor_user_id}/eligibility`, {
+            const result = await requestJson(`/api/blood-bank/donors/${donor.donor_user_id}/eligibility`, {
               method: "POST",
               body: JSON.stringify({ decision, notes: notes.value.trim() })
             });
             await loadEligibilityQueue();
+            message.textContent = `${result.message}${decision === "eligible"
+              ? " The donor must confirm availability again before appearing in patient search."
+              : ""}`;
           } catch (error) {
             message.textContent = error.message;
-            button.disabled = false;
+            buttons.forEach(actionButton => {
+              actionButton.disabled = false;
+            });
           }
         });
         actions.append(button);

@@ -46,6 +46,15 @@
   <main>
     <h1>Private donor health screening review</h1>
     <p class="muted">Only authenticated blood-bank staff can view these voluntary responses. Review status is not a substitute for clinical assessment or final donor eligibility decisions.</p>
+    <section class="card" aria-labelledby="reviewStepsTitle">
+      <h2 id="reviewStepsTitle">Staff review steps</h2>
+      <ol>
+        <li>Review the donor's submitted health screening and record whether it is cleared for an eligibility decision.</li>
+        <li>For cleared screenings, make a separate final eligibility decision in the queue below. Only qualified medical staff should make this decision.</li>
+        <li>After an eligible decision, the donor must confirm availability again before appearing in patient search.</li>
+      </ol>
+      <p class="muted">The final-decision queue only includes donors whose recovery period and donation-history checks are complete. A cleared screening by itself does not approve eligibility.</p>
+    </section>
     <section class="card">
       <p id="reviewMessage" class="message" aria-live="polite">Checking staff access…</p>
       <div id="screenings" aria-live="polite"></div>
