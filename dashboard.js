@@ -978,7 +978,7 @@ async function searchPatientLiveDonors(event) {
       results.replaceChildren();
       message.textContent = data.distance_available
         ? `No opted-in, eligible donors were found within ${data.radius_km} km. Use city/area matching or refresh later.`
-        : "No available donors found for your selected blood group and city/area.";
+        : "No available donors found for your selected blood group in this city/state. Same-area donors are prioritized; matches from the rest of the city remain eligible.";
       document.getElementById("requestBlood").value = document.getElementById("searchBloodGroup").value;
       document.getElementById("requestCity").value = document.getElementById("searchCity").value.trim();
       document.getElementById("requestDistrict").value = document.getElementById("searchArea").value.trim() ||

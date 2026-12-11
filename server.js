@@ -8513,12 +8513,11 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
       filters.push(`${normalizedLocationSql(DONOR_STATE_SQL)} = LOWER(?)`);
       values.push(state);
     }
-    if (area && !nearbySearch) {
-      filters.push(`${normalizedLocationSql(DONOR_AREA_SQL)} = LOWER(?)`);
-      values.push(area);
-    }
     filters.push(`d.blood_group IN (${compatibleBloodGroups.map(() => '?').join(', ')})`);
     values.push(...compatibleBloodGroups);
+    if (area && !nearbySearch) {
+      values.push(area);
+    }
     const [donors] = await db.execute(
       `SELECT CAST(d.user_id AS CHAR) AS donor_user_id,
               CASE WHEN d.public_identity_consent = 1
@@ -8551,7 +8550,11 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
        FROM donors d
        JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'
        WHERE ${filters.join(' AND ')}
-       ORDER BY d.last_confirmed_at DESC
+       ORDER BY ${area && !nearbySearch
+         ? `CASE WHEN ${normalizedLocationSql(DONOR_AREA_SQL)} = LOWER(?)
+               THEN 0 ELSE 1 END,`
+         : ''}
+                d.last_confirmed_at DESC
        LIMIT ${nearbySearch ? 5000 : 25}`,
       values
     );
