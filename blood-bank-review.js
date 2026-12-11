@@ -132,9 +132,14 @@ async function loadEligibilityQueue() {
     container.replaceChildren(...donors.map(donor => {
       const row = document.createElement("article");
       row.className = "request";
+      const latestDecision = donor.latest_decision === "eligible"
+        ? "Approved - eligible"
+        : donor.latest_decision === "deferred"
+          ? "Not approved - deferred"
+          : "No decision";
       row.append(
         textElement("strong", `${donor.full_name} · ${donor.blood_group}`),
-        textElement("p", `Last donation: ${donor.last_donation_date || "None recorded"} · Interval date: ${donor.next_eligible_date || "Not set"} · Latest decision: ${donor.latest_decision || "None"}`, "status")
+        textElement("p", `Last donation: ${donor.last_donation_date || "None recorded"} · Interval date: ${donor.next_eligible_date || "Not set"} · Latest decision: ${latestDecision}`, "status")
       );
       const notes = document.createElement("textarea");
       notes.maxLength = 500;
@@ -142,7 +147,10 @@ async function loadEligibilityQueue() {
       notes.setAttribute("aria-label", "Eligibility review notes");
       const actions = document.createElement("div");
       actions.className = "actions";
-      for (const [decision, label] of [["eligible", "Confirm eligible"], ["deferred", "Defer"]]) {
+      for (const [decision, label] of [
+        ["eligible", "Approve as eligible"],
+        ["deferred", "Not approved (defer)"]
+      ]) {
         const button = textElement("button", label);
         button.type = "button";
         button.addEventListener("click", async () => {

@@ -646,87 +646,6 @@ async function loadDonorEmergencyRequests() {
   }
 }
 
-async function loadDonorCoordinationConfirmations() {
-  const container = document.getElementById("directDonorConfirmations");
-  const message = document.getElementById("directDonorConfirmationsMessage");
-  if (!container || !message) return;
-  try {
-    const { confirmations } = await requestJson(
-      "/api/donor/coordination-confirmations",
-      { cache: "no-store" }
-    );
-    if (!confirmations.length) {
-      container.replaceChildren(makeTextElement(
-        "p",
-        "No pending patient confirmation requests.",
-        "muted"
-      ));
-      message.textContent = "";
-      return;
-    }
-    container.replaceChildren(...confirmations.map(confirmation => {
-      const card = document.createElement("article");
-      card.className = "request";
-      card.append(
-        makeTextElement("strong", `${confirmation.blood_group} request · ${confirmation.city}${confirmation.state ? `, ${confirmation.state}` : ""}`),
-        makeTextElement("p", `Patient's area: ${confirmation.area || "Not provided"}. Requested ${formatDashboardDate(confirmation.requested_at)}.`, "muted")
-      );
-      if (!confirmation.can_accept) {
-        card.append(makeTextElement(
-          "p",
-          "You are not currently eligible or available for this match. Do not accept unless your status is current and the portal enables confirmation.",
-          "safety"
-        ));
-      }
-      const actions = document.createElement("div");
-      actions.className = "request-actions";
-      const acceptButton = makeTextElement("button", "Confirm Patient Request");
-      const declineButton = makeTextElement("button", "Decline");
-      acceptButton.type = "button";
-      declineButton.type = "button";
-      acceptButton.disabled = !confirmation.can_accept;
-      acceptButton.addEventListener("click", () =>
-        respondToDonorCoordinationConfirmation(confirmation.confirmation_id, "accepted", actions)
-      );
-      declineButton.addEventListener("click", () =>
-        respondToDonorCoordinationConfirmation(confirmation.confirmation_id, "declined", actions)
-      );
-      actions.append(acceptButton, declineButton);
-      card.append(actions);
-      return card;
-    }));
-    message.textContent = "";
-  } catch (error) {
-    console.error("Patient confirmation requests could not be loaded:", error);
-    message.textContent = error.message;
-  }
-}
-
-async function respondToDonorCoordinationConfirmation(confirmationId, response, actions) {
-  const message = document.getElementById("directDonorConfirmationsMessage");
-  const actionLabel = response === "accepted" ? "accept this patient request" : "decline this patient request";
-  if (!window.confirm(
-    `Do you want to ${actionLabel}? Your name and phone will be shared only according to your sharing consent. This does not guarantee a donation.`
-  )) return;
-  actions.querySelectorAll("button").forEach(button => { button.disabled = true; });
-  message.textContent = "Saving your response…";
-  try {
-    const result = await requestJson(
-      `/api/donor/coordination-confirmations/${encodeURIComponent(confirmationId)}/respond`,
-      {
-        method: "POST",
-        body: JSON.stringify({ response })
-      }
-    );
-    message.textContent = result.message;
-    await loadDonorCoordinationConfirmations();
-  } catch (error) {
-    console.error("Patient confirmation response could not be saved:", error);
-    message.textContent = error.message;
-    await loadDonorCoordinationConfirmations();
-  }
-}
-
 async function respondToEmergencyRequest(requestId, response, shareContact, actions) {
   const message = document.getElementById("emergencyRequestsMessage");
   const actionLabel = response === "can_help" ? "accept this request"
@@ -1033,7 +952,7 @@ async function searchPatientDonors(event, isRefresh = false) {
         makeTextElement("strong", `Available donor · ${donor.blood_group}`),
         makeTextElement("p", `Registered city: ${donor.city}`),
         makeTextElement("p", `${donor.availability_status} · This is registered profile location, not live GPS.`),
-        makeTextElement("p", "Request confirmation in Live Donor Availability below. Name and phone are shown only after the donor accepts and consents."),
+        makeTextElement("p", "Confirm this donor in Live Donor Availability below to see any details they have consented to share."),
         makeTextElement("p", `Last confirmed: ${formatDashboardDate(donor.last_confirmed_at)} · Available until ${formatDashboardDate(donor.available_until)}.`)
       );
       return card;
@@ -1049,99 +968,20 @@ async function searchPatientDonors(event, isRefresh = false) {
   }
 }
 
-async function loadPatientDonorConfirmations() {
-  const container = document.getElementById("patientDonorConfirmations");
-  const message = document.getElementById("patientDonorConfirmationsMessage");
-  if (!container || !message) return;
-  try {
-    const { confirmations } = await requestJson(
-      "/api/patient/donor-confirmations",
-      { cache: "no-store" }
-    );
-    if (!confirmations.length) {
-      container.replaceChildren(makeTextElement(
-        "p",
-        "You have not requested confirmation from any donors yet.",
-        "muted"
-      ));
-      message.textContent = "";
-      return;
-    }
-    container.replaceChildren(...confirmations.map(confirmation => {
-      const card = document.createElement("article");
-      card.className = "response";
-      card.append(
-        makeTextElement(
-          "strong",
-          `${confirmation.blood_group} · ${confirmation.city}${confirmation.state ? `, ${confirmation.state}` : ""}`
-        ),
-        makeTextElement("p", `Status: ${confirmation.status.replaceAll("_", " ")}.`),
-        makeTextElement("p", `Requested: ${formatDashboardDate(confirmation.requested_at)}.`, "muted")
-      );
-      if (confirmation.status === "pending") {
-        card.append(makeTextElement(
-          "p",
-          "Waiting for the donor to accept or decline. Contact details are not shown while the request is pending.",
-          "muted"
-        ));
-      } else if (confirmation.status === "accepted" && !confirmation.eligibility_current) {
-        card.append(makeTextElement(
-          "p",
-          "The donor accepted, but current eligibility approval is no longer confirmed. Do not proceed; contact authorized staff.",
-          "safety"
-        ));
-      } else if (confirmation.status === "accepted") {
-        card.append(
-          makeTextElement(
-            "p",
-            `Donor: ${confirmation.donor_name || "Name not shared"}.`
-          ),
-          makeTextElement(
-            "p",
-            confirmation.donor_area
-              ? `Area: ${confirmation.donor_area}.`
-              : "Area not shared."
-          ),
-          makeTextElement(
-            "p",
-            confirmation.donor_phone
-              ? `Phone: ${confirmation.donor_phone}.`
-              : "Phone not shared; the donor has not enabled phone-sharing consent."
-          ),
-          makeTextElement(
-            "p",
-            "Coordinate with the donor and treating blood bank. Acceptance is not a guarantee of donation.",
-            "muted"
-          )
-        );
-      } else if (confirmation.status === "declined") {
-        card.append(makeTextElement("p", "The donor declined this request. Refresh availability to check other donors.", "muted"));
-      } else {
-        card.append(makeTextElement("p", "The donor is no longer available for this request. Refresh availability.", "muted"));
-      }
-      return card;
-    }));
-    message.textContent = "";
-  } catch (error) {
-    console.error("Patient donor confirmations could not be loaded:", error);
-    message.textContent = error.message;
-  }
-}
-
-async function requestPatientDonorConfirmation(donor, button) {
+async function confirmPatientDonor(donor, button) {
   if (!donor.contact_token) {
     document.getElementById("liveDonorAvailabilityMessage").textContent =
       "Could not verify this donor search. Refresh availability and try again.";
     return;
   }
   if (!window.confirm(
-    "Send this available donor a confirmation request? The donor must accept before their consented contact details are shown. This is not an emergency request."
+    "Confirm this currently available donor? Only details the donor consented to share will be shown. This does not confirm medical compatibility or guarantee donation."
   )) return;
   button.disabled = true;
   const message = document.getElementById("liveDonorAvailabilityMessage");
-  message.textContent = "Sending donor confirmation request…";
+  message.textContent = "Confirming donor…";
   try {
-    const result = await requestJson("/api/patient/donor-confirmations", {
+    const result = await requestJson("/api/patient/confirm-donor", {
       method: "POST",
       body: JSON.stringify({
         donor_contact_token: donor.contact_token,
@@ -1152,13 +992,10 @@ async function requestPatientDonorConfirmation(donor, button) {
         ...(patientSearchCoordinates || {})
       })
     });
+    await searchPatientLiveDonors();
     message.textContent = result.message;
-    await Promise.all([
-      loadPatientDonorConfirmations(),
-      searchPatientLiveDonors()
-    ]);
   } catch (error) {
-    console.error("Patient donor confirmation request could not be sent:", error);
+    console.error("Patient donor confirmation could not be saved:", error);
     message.textContent = error.message;
     button.disabled = false;
   }
@@ -1269,11 +1106,6 @@ async function searchPatientLiveDonors(event) {
         makeTextElement("p", `City: ${donor.city}`),
         makeTextElement(
           "p",
-          "Name and phone are shown only after the donor accepts and has consented to share them.",
-          "muted"
-        ),
-        makeTextElement(
-          "p",
           `Availability status: ${donor.patient_availability_status || donor.availability_status}`
         ),
         ...(donor.medical_clearance_status === "Medical Clearance Pending"
@@ -1351,23 +1183,36 @@ async function searchPatientLiveDonors(event) {
             followupButton
           );
         }
-      } else if (donor.patient_confirmation_status === "pending") {
-        card.append(makeTextElement(
-          "p",
-          "Confirmation request sent · Waiting for the donor to accept or decline.",
-          "status"
-        ));
-      } else if (donor.patient_confirmation_status === "accepted") {
-        card.append(makeTextElement(
-          "p",
-          "The donor accepted. Check Donor confirmation requests below for any details they have consented to share.",
-          "status"
-        ));
+      } else if (donor.patient_confirmation_status === "confirmed") {
+        card.append(
+          makeTextElement("p", "You confirmed this donor.", "status"),
+          makeTextElement("p", `Donor: ${donor.donor_name || "Name not shared"}.`),
+          makeTextElement(
+            "p",
+            donor.donor_area ? `Area: ${donor.donor_area}.` : "Area not shared."
+          ),
+          makeTextElement(
+            "p",
+            donor.donor_phone
+              ? `Phone: ${donor.donor_phone}.`
+              : "Phone not shared; the donor has not enabled phone-sharing consent."
+          ),
+          makeTextElement(
+            "p",
+            "Contact the treating blood bank to confirm compatibility and eligibility. Donor confirmation does not guarantee donation.",
+            "muted"
+          )
+        );
       } else {
-        const confirmButton = makeTextElement("button", "Request Donor Confirmation");
+        card.append(makeTextElement(
+          "p",
+          "Confirm this donor to see the details they have consented to share.",
+          "muted"
+        ));
+        const confirmButton = makeTextElement("button", "Confirm Donor");
         confirmButton.type = "button";
         confirmButton.addEventListener("click", () =>
-          requestPatientDonorConfirmation(donor, confirmButton)
+          confirmPatientDonor(donor, confirmButton)
         );
         card.append(confirmButton);
       }
@@ -1378,7 +1223,7 @@ async function searchPatientLiveDonors(event) {
     );
     results.replaceChildren(...cards);
     message.textContent = data.distance_available
-      ? `Showing ${cards.length} anonymous nearby match(es) within ${data.radius_km} km. Distances are broad bands; nearby results refresh every 10 minutes. Last refreshed ${formatDashboardDate(data.checked_at)}.`
+      ? `Showing ${cards.length} nearby match(es) within ${data.radius_km} km. Distances are broad bands; nearby results refresh every 10 minutes. Last refreshed ${formatDashboardDate(data.checked_at)}.`
       : `Showing ${cards.length} available city/area match(es). Last refreshed ${formatDashboardDate(data.checked_at)}.`;
   } catch (error) {
     if (searchId !== patientLiveAvailabilitySearchId) return;
@@ -1746,12 +1591,9 @@ async function loadDashboard() {
       document.getElementById("healthScreeningCard").hidden = false;
       document.getElementById("healthScreeningForm").addEventListener("submit", submitDonorHealthScreening);
       await loadDonorHealthScreening();
-      document.getElementById("directDonorConfirmationsCard").hidden = false;
-      await loadDonorCoordinationConfirmations();
       document.getElementById("emergencyRequestsCard").hidden = false;
       await loadDonorEmergencyRequests();
       window.setInterval(loadDonorAvailability, 15000);
-      window.setInterval(loadDonorCoordinationConfirmations, 30000);
       window.setInterval(loadDonorEmergencyRequests, 30000);
     } else {
       document.getElementById("searchCity").value = user.city || "Mysuru";
@@ -1805,10 +1647,6 @@ async function loadDashboard() {
       }
       document.getElementById("patientEmergencyRequestForm").addEventListener("submit", submitPatientEmergencyRequest);
       document.getElementById("searchLocalInventory").addEventListener("click", searchLocalBloodInventory);
-      document.getElementById("refreshDonorConfirmationsButton").addEventListener(
-        "click",
-        loadPatientDonorConfirmations
-      );
       document.getElementById("patientRequestStatusCard").hidden = false;
       document.getElementById("patientResponsesCard").hidden = false;
       document.getElementById("refreshPatientRequestsButton").addEventListener("click", async event => {
@@ -1822,7 +1660,6 @@ async function loadDashboard() {
         }
       });
       await Promise.all([
-        loadPatientDonorConfirmations(),
         loadPatientResponses(),
         loadPatientRequestStatuses()
       ]);
@@ -1836,7 +1673,6 @@ async function loadDashboard() {
       }
       window.setInterval(loadPatientResponses, 30000);
       window.setInterval(loadPatientRequestStatuses, 30000);
-      window.setInterval(loadPatientDonorConfirmations, 30000);
       window.setInterval(() => {
         if (hasPatientDonorSearchRun && !document.hidden) {
           searchPatientDonors(null, true);

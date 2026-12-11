@@ -63,7 +63,7 @@
     <p class="muted" id="welcome">Checking your login…</p>
     <section class="card" aria-labelledby="donorSearchTitle">
       <h2 id="donorSearchTitle">Find blood · Donor search</h2>
-      <p class="muted">Use your selected blood group and city/area to find donors who are Available and eligible for matching. You can request confirmation directly from a donor without submitting an emergency request. Availability is self-reported; a treating blood bank must confirm eligibility and compatibility.</p>
+      <p class="muted">Use your selected blood group and city/area to find live available donors. Confirm a medically cleared donor directly here without submitting an emergency request. Only the details a donor has consented to share appear after you confirm them. A treating blood bank must still confirm compatibility and eligibility.</p>
       <form id="patientDonorSearchForm">
         <div class="search-grid">
           <div class="field"><label for="searchCity">City</label><input id="searchCity" value="Mysuru" required maxlength="80" placeholder="e.g. Bengaluru"></div>
@@ -73,7 +73,7 @@
           <div class="field"><label for="searchUrgency">Urgency / priority (optional)</label><select id="searchUrgency"><option value="">Any urgency</option><option>Urgent</option><option>Within 24 hours</option><option>Planned</option></select></div>
           <div class="field"><label for="searchRequiredDate">Date needed (for donors with selected-date availability)</label><input id="searchRequiredDate" type="date"><span class="muted">Optional. Leave blank to search donors with a current general confirmation.</span></div>
         </div>
-        <p class="muted">Enter your area/locality to prioritize matching donors registered in the same locality; other matching donors in the city remain available below them. City, state, and locality comparisons ignore capitalization and extra spaces. Donor name, area, and phone are shown only after the donor accepts and gives the corresponding sharing consent. This is not live GPS. Search results are potential matches, not a medical compatibility decision; the treating blood bank or medical team must confirm compatibility and eligibility.</p>
+        <p class="muted">Enter your area/locality to prioritize matching donors registered in the same locality; other matching donors in the city remain available below them. City, state, and locality comparisons ignore capitalization and extra spaces. Donor name, area, and phone appear after you confirm the donor, and only if the donor gave the corresponding sharing consent. This is not live GPS. Search results are potential matches, not a medical compatibility decision; the treating blood bank or medical team must confirm compatibility and eligibility.</p>
         <p class="muted">Urgency changes priority for donors who opted in to emergency matching; it does not bypass search eligibility checks. A donor who has not opted in cannot be contacted through this emergency-request workflow.</p>
         <button id="searchDonorsButton" type="submit">Search available donors</button>
       </form>
@@ -81,7 +81,7 @@
         <div class="live-availability-header">
           <div>
             <h2 id="liveDonorAvailabilityTitle">Live Donor Availability</h2>
-            <p class="muted">Available donors matching your selected blood group and location are listed. Donors awaiting staff eligibility review cannot receive a confirmation request. After you request confirmation, the donor can accept or decline. Name and phone are shown only after acceptance and only with the donor's consent.</p>
+            <p class="muted">Live available donors matching your selected blood group and location are listed. Donors awaiting staff eligibility review cannot be confirmed. Confirm a cleared donor to see their name and phone only if they consented to share them.</p>
           </div>
           <button id="refreshLiveDonorsButton" type="button">Refresh availability</button>
         </div>
@@ -92,15 +92,6 @@
         <p class="muted">Browser location is requested only when you choose the nearby-search button. It is sent for this search only, is not saved to your account, and results show approximate distance only. Donors must have opted in to encrypted location sharing; city and area matching remains available as a fallback.</p>
         <p class="message" id="liveDonorAvailabilityMessage" aria-live="polite">Choose a blood group and location to see live availability.</p>
         <div id="liveDonorAvailabilityResults" aria-live="polite"></div>
-      </section>
-      <section class="card" id="patientDonorConfirmationsCard" aria-labelledby="patientDonorConfirmationsTitle">
-        <div class="request-status-header">
-          <h2 id="patientDonorConfirmationsTitle">Donor confirmation requests</h2>
-          <button id="refreshDonorConfirmationsButton" type="button">Refresh confirmations</button>
-        </div>
-        <p class="muted">This is direct donor coordination, not an emergency request and not a guarantee of donation. Contact details appear only after the donor accepts and has consented to share them.</p>
-        <div id="patientDonorConfirmations" aria-live="polite">Loading confirmations…</div>
-        <p class="message" id="patientDonorConfirmationsMessage" aria-live="polite"></p>
       </section>
       <p class="message" id="donorSearchMessage" aria-live="polite">Choose a blood group to search.</p>
       <div id="donorSearchResults" aria-live="polite"></div>
