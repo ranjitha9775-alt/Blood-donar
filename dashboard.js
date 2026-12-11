@@ -726,7 +726,11 @@ async function loadPatientResponses() {
           );
           selectButton.type = "button";
           selectButton.addEventListener("click", () =>
-            confirmPatientDonor(request.request_id, donorResponse.donor_response_id, selectButton)
+            confirmPatientDonor(
+              request.request_id,
+              { donor_user_id: donorResponse.donor_response_id },
+              selectButton
+            )
           );
           responseLine.append(selectButton);
         } else if (donorResponse.can_select && request.has_selected_donor) {
@@ -792,16 +796,20 @@ async function confirmPatientDonor(requestId, donorSelection, button) {
         })
       }
     );
-    await loadPatientResponses();
-    await loadPatientRequestStatuses();
-    await searchPatientLiveDonors();
+    button.textContent = "Donor Selected";
+    button.disabled = true;
     messages.forEach(message => {
       message.textContent = result.message;
     });
+    Promise.all([
+      loadPatientResponses(),
+      loadPatientRequestStatuses(),
+      searchPatientLiveDonors()
+    ]).catch(error => {
+      console.error("Patient donor selection views could not be refreshed:", error);
+    });
   } catch (error) {
     console.error("Patient donor selection could not be saved:", error);
-    await loadPatientResponses();
-    await loadPatientRequestStatuses();
     button.disabled = false;
     messages.forEach(message => {
       message.textContent = error.message;
