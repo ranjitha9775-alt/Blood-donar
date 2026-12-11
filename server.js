@@ -7153,6 +7153,65 @@ app.get('/api/donor/donation-history', requireDatabase, requireSession, async (r
   }
 });
 
+app.post('/api/donor/first-time-status', requireDatabase, requireSession,
+  rateLimit(5, 60 * 60 * 1000), async (req, res) => {
+    if (req.user.role !== 'donor') {
+      return res.status(403).json({ message: 'Only donor accounts can confirm first-time donor status.' });
+    }
+    const connection = await db.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [[donor]] = await connection.execute(
+        `SELECT d.user_id, d.has_donated_before, d.last_donation_date,
+                EXISTS (
+                  SELECT 1 FROM donor_donation_history dh
+                  WHERE dh.donor_user_id = d.user_id
+                ) AS has_donation_history,
+                EXISTS (
+                  SELECT 1 FROM donor_reported_donations dr
+                  WHERE dr.donor_user_id = d.user_id
+                ) AS has_donation_report
+         FROM donors d
+         JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'
+         WHERE d.user_id = ?
+         FOR UPDATE`,
+        [req.user.user_id]
+      );
+      if (!donor) {
+        await connection.rollback();
+        return res.status(404).json({ message: 'No donor profile is linked to this account.' });
+      }
+      if (Number(donor.has_donated_before) === 1 ||
+          donor.last_donation_date ||
+          Number(donor.has_donation_history) > 0 ||
+          Number(donor.has_donation_report) > 0) {
+        await connection.rollback();
+        return res.status(409).json({
+          message: 'Donation history is already recorded. Keep Yes selected and ask authorized staff to correct any history error.'
+        });
+      }
+      await connection.execute(
+        'UPDATE donors SET has_donated_before = 0 WHERE user_id = ?',
+        [req.user.user_id]
+      );
+      await refreshDonorEligibilityStatuses(connection, req.user.user_id);
+      await connection.commit();
+      res.json({
+        has_donated_before: false,
+        message: 'First-time donor status saved. This does not confirm medical eligibility; qualified staff must review your screening. Points and badges require a donation verified by staff.'
+      });
+    } catch (error) {
+      await connection.rollback().catch(rollbackError => {
+        console.error('First-time donor status rollback failed:',
+          rollbackError.code || rollbackError.message);
+      });
+      console.error('First-time donor status save failed:', error.code || error.message);
+      res.status(500).json({ message: 'Could not save your first-time donor status.' });
+    } finally {
+      connection.release();
+    }
+  });
+
 app.post('/api/donor/donation-reports', requireDatabase, requireSession,
   rateLimit(5, 60 * 60 * 1000), async (req, res) => {
     if (req.user.role !== 'donor') {
@@ -7213,6 +7272,10 @@ app.post('/api/donor/donation-reports', requireDatabase, requireSession,
         reportId = result.insertId;
       }
 
+      await connection.execute(
+        'UPDATE donors SET has_donated_before = 1 WHERE user_id = ?',
+        [req.user.user_id]
+      );
       await refreshDonorEligibilityStatuses(connection);
       await saveAdminNotifications(connection, {
         title: 'Donor-reported donation needs verification',

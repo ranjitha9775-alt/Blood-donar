@@ -40,7 +40,7 @@
     .message { min-height: 22px; color: var(--muted); }
     .history-row { padding: 12px 0; border-top: 1px solid var(--line); }
     .field { display: grid; gap: 6px; max-width: 360px; margin: 14px 0; }
-    .field input { min-height: 42px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+    .field input, .field select { min-height: 42px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
     [hidden] { display: none !important; }
     @media (max-width: 520px) { .card { padding: 17px; } }
   </style>
@@ -85,16 +85,24 @@
 
     <section class="card" aria-labelledby="historyTitle">
       <h2 id="historyTitle">Donor donation history</h2>
-      <p class="muted">Report a new donation date here. Reports are saved for authorized verification; verified records can only be corrected by staff.</p>
+      <p class="muted">Tell us whether you have donated before. If yes, report a donation date that is not already in your verified history. If no, confirm that this is your first time donating. This answer does not approve medical eligibility; points and badges are awarded only for donations verified by staff.</p>
       <form id="donationDateForm">
         <div class="field">
-          <label for="donationDateInput">Last donation date (DD-MM-YYYY)</label>
+          <label for="hasDonatedBeforeInput">Have you donated blood before?</label>
+          <select id="hasDonatedBeforeInput" name="has_donated_before" required>
+            <option value="">Choose Yes or No</option>
+            <option value="yes">Yes</option>
+            <option value="no">No — this is my first time</option>
+          </select>
+        </div>
+        <div class="field" id="donationDateFields" hidden>
+          <label for="donationDateInput">Most recent donation date (DD-MM-YYYY)</label>
           <input id="donationDateInput" name="donation_date" type="text" inputmode="numeric"
             autocomplete="off" placeholder="DD-MM-YYYY" pattern="[0-9]{2}-[0-9]{2}-[0-9]{4}"
-            maxlength="10" aria-describedby="donationDateHelp" required>
-          <span id="donationDateHelp" class="muted">Use DD-MM-YYYY. An unverified report keeps you out of live donor search until staff review.</span>
+            maxlength="10" aria-describedby="donationDateHelp">
+          <span id="donationDateHelp" class="muted">Use DD-MM-YYYY. A new self-reported date must be verified by authorized staff; availability remains restricted while verification is pending.</span>
         </div>
-        <div class="actions"><button id="saveDonationDate" type="submit">Save donation date</button></div>
+        <div class="actions"><button id="saveDonationDate" type="submit">Save response</button></div>
       </form>
       <p id="donationDateMessage" class="message" aria-live="polite"></p>
       <div id="donationHistory" aria-live="polite">Loading donation history…</div>

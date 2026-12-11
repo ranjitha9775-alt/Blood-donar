@@ -1,6 +1,8 @@
 (() => {
   "use strict";
 
+  let hasVerifiedDonationDate = false;
+
   const statusLabels = {
     locked_waiting_period: "🔒 LOCKED — WAITING PERIOD",
     review_required: "REVIEW REQUIRED",
@@ -39,6 +41,11 @@
       });
   }
 
+  function formatDonationDateInput(value) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ""));
+    return match ? `${match[3]}-${match[2]}-${match[1]}` : "";
+  }
+
   function toDatabaseDate(value) {
     const match = /^(\d{2})-(\d{2})-(\d{4})$/.exec(value.trim());
     if (!match) return null;
@@ -48,6 +55,19 @@
     return Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== isoDate
       ? null
       : isoDate;
+  }
+
+  function updateDonationDateFields() {
+    const hasDonatedBefore = document.getElementById("hasDonatedBeforeInput").value;
+    const dateFields = document.getElementById("donationDateFields");
+    const donationDateInput = document.getElementById("donationDateInput");
+    const saveButton = document.getElementById("saveDonationDate");
+    const needsDate = hasDonatedBefore === "yes";
+    dateFields.hidden = !needsDate;
+    donationDateInput.required = needsDate && !hasVerifiedDonationDate;
+    saveButton.textContent = hasDonatedBefore === "no"
+      ? "Confirm first-time donor status"
+      : needsDate ? "Save donation date" : "Save response";
   }
 
   function addHistoryRow(container, donation) {
@@ -82,10 +102,22 @@
           : `${summary.remaining_waiting_days} day(s)`;
       document.getElementById("healthScreeningStatus").textContent =
         summary.latest_screening_status || "Not submitted";
+      const hasDonatedBeforeInput = document.getElementById("hasDonatedBeforeInput");
+      const hasDonationHistory = summary.has_donated_before === true ||
+        Boolean(summary.last_donation_date) || summary.has_pending_donation_report;
+      hasVerifiedDonationDate = Boolean(summary.last_donation_date) &&
+        !summary.has_pending_donation_report;
+      if (document.activeElement !== hasDonatedBeforeInput) {
+        hasDonatedBeforeInput.value = hasDonationHistory
+          ? "yes"
+          : summary.has_donated_before === false ? "no" : "";
+      }
+      hasDonatedBeforeInput.disabled = hasDonationHistory;
+      updateDonationDateFields();
       const donationDateInput = document.getElementById("donationDateInput");
       if (document.activeElement !== donationDateInput) {
         donationDateInput.value = summary.pending_donation_date
-          ? formatDate(summary.pending_donation_date)
+          ? formatDonationDateInput(summary.pending_donation_date)
           : "";
       }
       document.getElementById("donationDateMessage").textContent =
@@ -178,24 +210,45 @@
 
   document.getElementById("donationDateForm").addEventListener("submit", async event => {
     event.preventDefault();
+    const hasDonatedBefore = document.getElementById("hasDonatedBeforeInput").value;
     const input = document.getElementById("donationDateInput");
     const button = document.getElementById("saveDonationDate");
     const message = document.getElementById("donationDateMessage");
-    const donationDate = toDatabaseDate(input.value);
-    if (!donationDate) {
+    if (!["yes", "no"].includes(hasDonatedBefore)) {
+      message.textContent = "Choose Yes or No before saving.";
+      document.getElementById("hasDonatedBeforeInput").focus();
+      return;
+    }
+    const donationDate = hasDonatedBefore === "yes" ? toDatabaseDate(input.value) : null;
+    if (hasDonatedBefore === "yes" && !input.value.trim() && hasVerifiedDonationDate) {
+      message.textContent =
+        "Your verified donation history is already recorded. Enter a newer donation date only if you have donated since then.";
+      input.focus();
+      return;
+    }
+    if (hasDonatedBefore === "yes" && !donationDate) {
       message.textContent = "Enter a valid date in DD-MM-YYYY format.";
       input.focus();
       return;
     }
     button.disabled = true;
-    message.textContent = "Saving donation date…";
+    message.textContent = hasDonatedBefore === "yes"
+      ? "Saving donation date…"
+      : "Saving first-time donor status…";
     try {
-      const result = await requestJson("/api/donor/donation-reports", {
-        method: "POST",
-        body: JSON.stringify({ donation_date: donationDate })
-      });
+      const result = hasDonatedBefore === "yes"
+        ? await requestJson("/api/donor/donation-reports", {
+          method: "POST",
+          body: JSON.stringify({ donation_date: donationDate })
+        })
+        : await requestJson("/api/donor/first-time-status", {
+          method: "POST",
+          body: "{}"
+        });
       await loadPortal();
-      message.textContent = `${result.message} Next eligibility review date: ${formatDate(result.next_eligible_date)}.`;
+      message.textContent = hasDonatedBefore === "yes"
+        ? `${result.message} Next eligibility review date: ${formatDate(result.next_eligible_date)}.`
+        : result.message;
     } catch (error) {
       message.textContent = error.message;
     } finally {
@@ -203,6 +256,7 @@
     }
   });
 
+  document.getElementById("hasDonatedBeforeInput").addEventListener("change", updateDonationDateFields);
   if (window.LifeDropNotifications) window.LifeDropNotifications.start();
   loadPortal();
   window.setInterval(() => {
