@@ -6555,12 +6555,6 @@ app.post('/api/availability/status', requireDatabase, requireSession, rateLimit(
           message: `Your donation cooldown is active until ${donorBeforeUpdate.next_eligible_date}. You cannot confirm availability before that date.`
         });
       }
-      if (isAvailable && donorBeforeUpdate.eligibility_status !== 'eligible') {
-        await connection.rollback();
-        return res.status(409).json({
-          message: 'A qualified eligibility review and current health screening are required before you can confirm availability.'
-        });
-      }
       if (status === 'not_available' && unavailabilityReason === 'recently_donated') {
         if (donorBeforeUpdate.recorded_donation_date) {
           if (submittedReportedDonationDate &&

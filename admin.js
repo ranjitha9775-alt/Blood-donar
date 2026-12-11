@@ -148,7 +148,7 @@
   }
 
   function renderDonors() {
-    const donors = dashboardData.donors;
+    const donors = dashboardData.donors.filter(donor => donor.account_status !== "LOCKED");
     const search = document.getElementById("donorSearch").value.trim().toLowerCase();
     const bloodGroup = document.getElementById("donorBloodFilter").value;
     const city = document.getElementById("donorCityFilter").value.trim().toLowerCase();
@@ -167,9 +167,12 @@
         (!bloodGroup || donor.blood_group === bloodGroup) &&
         (!filterByAvailability || donorStatus === availability);
     });
-    document.getElementById("donorResultCount").textContent = `Showing ${filtered.length} of ${donors.length}`;
-    const emptyMessage = donors.length === 0
+    document.getElementById("donorResultCount").textContent =
+      `Showing ${filtered.length} of ${donors.length} donors · locked donors are listed below`;
+    const emptyMessage = dashboardData.donors.length === 0
       ? "No donor accounts are registered."
+      : donors.length === 0
+        ? "All donors are currently in the recovery period; see Locked Donors below."
       : "No donors match the selected filters.";
     addRow(document.getElementById("donorRows"), filtered.map(donor => {
       const status = getAdminAvailabilityStatus(donor);
@@ -886,9 +889,7 @@
         className: "status-line",
         textContent: "No verified donation records yet."
       })]));
-    const cooldownDonors = data.donors.filter(donor =>
-      donor.account_status === "LOCKED" || donor.account_status === "REVIEW REQUIRED"
-    );
+    const cooldownDonors = data.donors.filter(donor => donor.account_status === "LOCKED");
     addRow(document.getElementById("donorCooldownRows"), cooldownDonors.map(donor => [
       donor.full_name,
       donor.blood_group,
@@ -896,13 +897,11 @@
       donor.place,
       donationDateLabel(donor),
       donor.next_eligible_date ? formatDateOnly(donor.next_eligible_date) : "Not provided",
-      donor.account_status === "LOCKED"
-        ? "🔒 LOCKED — recovery waiting period is active"
-        : donor.account_status || eligibilityLabels[donor.eligibility_status] || "REVIEW REQUIRED",
-      donor.account_status === "LOCKED" ? `${donor.remaining_waiting_days} day(s)` : "Waiting period ended"
-    ]), "No donors are currently locked or awaiting eligibility review.", [
+      "🔒 LOCKED — recovery waiting period is active",
+      `${donor.remaining_waiting_days} day(s)`
+    ]), "No donors are currently in the recovery waiting period.", [
       "", "", "", "", "", "",
-      values => values[6].startsWith("🔒 LOCKED") ? "locked-status" : "review-required",
+      "locked-status",
       ""
     ]);
     renderDonors();
