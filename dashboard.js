@@ -772,6 +772,25 @@ function getCurrentPatientRequestForDonor() {
     null;
 }
 
+function openPatientRequestForDonorAction(message) {
+  if (!window.confirm("Submit an emergency request before proceeding with this donor?")) return false;
+  document.getElementById("allowAvailableDonorSelection").value = "true";
+  document.getElementById("requestBlood").value = document.getElementById("searchBloodGroup").value;
+  document.getElementById("requestCity").value =
+    document.getElementById("searchCity").value.trim();
+  document.getElementById("requestDistrict").value =
+    document.getElementById("searchArea").value.trim() ||
+    document.getElementById("searchCity").value.trim();
+  const requestCard = document.getElementById("patientRequestCard");
+  requestCard.hidden = false;
+  document.getElementById("patientRequestTitle").scrollIntoView({
+    block: "start",
+    behavior: "smooth"
+  });
+  document.getElementById("patientRequestMessage").textContent = message;
+  return true;
+}
+
 async function confirmPatientDonor(requestId, donorSelection, button) {
   if (!donorSelection) return;
   if (!window.confirm(
@@ -860,6 +879,10 @@ async function searchPatientDonors(event, isRefresh = false) {
     city: document.getElementById("searchCity").value.trim().replace(/\s+/g, " "),
     blood_group: document.getElementById("searchBloodGroup").value
   });
+  const currentRequestForDonor = getCurrentPatientRequestForDonor();
+  if (currentRequestForDonor && !currentRequestForDonor.selected_donor_user_id) {
+    params.set("request_id", String(currentRequestForDonor.request_id));
+  }
   const searchArea = document.getElementById("searchArea").value.trim().replace(/\s+/g, " ");
   if (searchArea) params.set("area", searchArea);
   const searchState = document.getElementById("searchState").value.trim().replace(/\s+/g, " ");
@@ -1086,36 +1109,81 @@ async function searchPatientLiveDonors(event) {
             : `Request ${request.request_id} already has a donor selected.`
         ));
       } else if (donor.medical_clearance_status === "Medical Clearance Pending") {
-        card.append(
-          makeTextElement("p", "Awaiting Eligibility Review", "status"),
-          makeTextElement(
-            "p",
-            "Only authorized staff can complete this review. Donor selection is unavailable until eligibility is approved.",
-            "muted"
-          )
-        );
+        if (donor.coordination_requested_after_clearance) {
+          card.append(
+            makeTextElement("p", "Coordination request saved · Awaiting Eligibility Review.", "status"),
+            makeTextElement(
+              "p",
+              "The donor is not selected or contacted. Refresh availability after authorized staff approve eligibility.",
+              "muted"
+            )
+          );
+        } else {
+          const followupButton = makeTextElement("button", "Request Coordination After Clearance");
+          followupButton.type = "button";
+          followupButton.addEventListener("click", async () => {
+            const currentRequest = getCurrentPatientRequestForDonor();
+            if (!currentRequest || currentRequest.selected_donor_user_id) {
+              openPatientRequestForDonorAction(
+                "Submit an emergency request first. Then request coordination after this donor's eligibility review."
+              );
+              return;
+            }
+            if (!window.confirm(
+              "Save a request to coordinate with this donor after eligibility approval? They will not be selected or contacted now."
+            )) return;
+            followupButton.disabled = true;
+            document.getElementById("patientRequestStatusMessage").textContent =
+              "Saving your coordination request…";
+            try {
+              const donorSelection = donor.contact_token
+                ? { donor_contact_token: donor.contact_token }
+                : { donor_user_id: donor.donor_user_id };
+              const result = await requestJson(
+                `/api/my-emergency-requests/${encodeURIComponent(currentRequest.request_id)}/request-after-clearance`,
+                {
+                  method: "POST",
+                  body: JSON.stringify({
+                    ...donorSelection,
+                    ...(donorSelection.donor_contact_token ? patientSearchCoordinates || {} : {})
+                  })
+                }
+              );
+              donor.coordination_requested_after_clearance = true;
+              followupButton.remove();
+              card.append(
+                makeTextElement("p", "Coordination request saved · Awaiting Eligibility Review.", "status"),
+                makeTextElement(
+                  "p",
+                  result.message,
+                  "muted"
+                )
+              );
+              document.getElementById("patientRequestStatusMessage").textContent = result.message;
+            } catch (error) {
+              console.error("Coordination follow-up could not be saved:", error);
+              followupButton.disabled = false;
+              document.getElementById("patientRequestStatusMessage").textContent = error.message;
+            }
+          });
+          card.append(
+            makeTextElement(
+              "p",
+              "Only authorized staff can complete this review. Donor selection is unavailable until eligibility is approved.",
+              "muted"
+            ),
+            followupButton
+          );
+        }
       } else {
         const confirmButton = makeTextElement("button", "Confirm Donor");
         confirmButton.type = "button";
         confirmButton.addEventListener("click", () => {
           const currentRequest = getCurrentPatientRequestForDonor();
           if (!currentRequest) {
-            if (window.confirm("Submit an emergency request before selecting this donor?")) {
-              document.getElementById("allowAvailableDonorSelection").value = "true";
-              document.getElementById("requestBlood").value = document.getElementById("searchBloodGroup").value;
-              document.getElementById("requestCity").value =
-                document.getElementById("searchCity").value.trim();
-              document.getElementById("requestDistrict").value =
-                document.getElementById("searchArea").value.trim() ||
-                document.getElementById("searchCity").value.trim();
-              requestCard.hidden = false;
-              document.getElementById("patientRequestTitle").scrollIntoView({
-                block: "start",
-                behavior: "smooth"
-              });
-              document.getElementById("patientRequestMessage").textContent =
-                "Submit an emergency request first. Then confirm a matching donor for that request.";
-            }
+            openPatientRequestForDonorAction(
+              "Submit an emergency request first. Then confirm a matching donor for that request."
+            );
             return;
           }
           const donorSelection = donor.contact_token
