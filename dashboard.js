@@ -327,9 +327,9 @@ async function loadDonorRewards() {
         );
         if (donation.certificate_id) {
           const download = document.createElement("a");
-          download.className = "button-secondary";
+          download.className = "certificate-download";
           download.href = `/api/donor/certificates/${encodeURIComponent(donation.certificate_id)}/download`;
-          download.textContent = "Download certificate";
+          download.textContent = "Download Certificate";
           row.append(download);
         }
         return row;
@@ -356,9 +356,9 @@ async function loadDonorRewards() {
           )
         );
         const download = document.createElement("a");
-        download.className = "button-secondary";
+        download.className = "certificate-download";
         download.href = `/api/donor/certificates/${encodeURIComponent(certificate.certificate_id)}/download`;
-        download.textContent = "Download PDF";
+        download.textContent = "Download Certificate";
         row.append(download);
         return row;
       })
