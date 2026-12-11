@@ -7968,6 +7968,9 @@ app.get('/api/blood-bank/donors/overview', requireDatabase, requireSession,
                 d.has_donated_before, d.eligibility_status,
                 DATE_FORMAT(${DONOR_REPORTED_LAST_DONATION_SQL}, '%Y-%m-%d') AS last_donation_date,
                 DATE_FORMAT(${DONOR_REPORTED_NEXT_ELIGIBLE_SQL}, '%Y-%m-%d') AS next_eligible_date,
+                (SELECT hs.screening_id FROM donor_health_screenings hs
+                 WHERE hs.donor_user_id = d.user_id
+                 ORDER BY hs.submitted_at DESC, hs.screening_id DESC LIMIT 1) AS latest_screening_id,
                 (SELECT hs.review_status FROM donor_health_screenings hs
                  WHERE hs.donor_user_id = d.user_id
                  ORDER BY hs.submitted_at DESC, hs.screening_id DESC LIMIT 1) AS latest_screening_status,

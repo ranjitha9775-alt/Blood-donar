@@ -59,6 +59,44 @@ function renderScreeningAnswers(responses) {
   return answers;
 }
 
+function renderScreeningReviewActions(screeningId, notes, messageId) {
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  for (const [reviewStatus, label, className] of [
+    ["Cleared", "Approve screening", ""],
+    ["Not Cleared", "Do not approve screening", "not-cleared"]
+  ]) {
+    const button = textElement("button", label, className);
+    button.type = "button";
+    button.addEventListener("click", async () => {
+      const buttons = [...actions.querySelectorAll("button")];
+      buttons.forEach(action => { action.disabled = true; });
+      try {
+        const result = await requestJson(
+          `/api/blood-bank/health-screenings/${screeningId}/review`,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              review_status: reviewStatus,
+              review_notes: notes?.value.trim() || ""
+            })
+          }
+        );
+        await Promise.all([loadScreenings(), loadEligibilityQueue(overviewPage)]);
+        document.getElementById(messageId).textContent =
+          `${result.message}${reviewStatus === "Cleared"
+            ? " Make a separate final eligibility decision when the donor meets review requirements."
+            : ""}`;
+      } catch (error) {
+        document.getElementById(messageId).textContent = error.message;
+        buttons.forEach(action => { action.disabled = false; });
+      }
+    });
+    actions.append(button);
+  }
+  return actions;
+}
+
 function renderScreening(screening) {
   const card = document.createElement("article");
   card.className = "screening";
@@ -72,41 +110,14 @@ function renderScreening(screening) {
   const notes = document.createElement("textarea");
   notes.maxLength = 500;
   notesLabel.append(notes);
-  const actions = document.createElement("div");
-  actions.className = "actions";
-  for (const [reviewStatus, label, className] of [
-    ["Cleared", "Mark reviewed — cleared", ""],
-    ["Not Cleared", "Mark not cleared", "not-cleared"]
-  ]) {
-    const button = textElement("button", label, className);
-    button.type = "button";
-    button.addEventListener("click", async () => {
-      const buttons = [...actions.querySelectorAll("button")];
-      buttons.forEach(action => { action.disabled = true; });
-      try {
-        const result = await requestJson(
-          `/api/blood-bank/health-screenings/${screening.screening_id}/review`,
-          {
-            method: "POST",
-            body: JSON.stringify({
-              review_status: reviewStatus,
-              review_notes: notes.value.trim()
-            })
-          }
-        );
-        await Promise.all([loadScreenings(), loadEligibilityQueue()]);
-        document.getElementById("screeningMessage").textContent =
-          `${result.message}${reviewStatus === "Cleared"
-            ? " Make a separate final eligibility decision when the donor meets review requirements."
-            : ""}`;
-      } catch (error) {
-        document.getElementById("screeningMessage").textContent = error.message;
-        buttons.forEach(action => { action.disabled = false; });
-      }
-    });
-    actions.append(button);
-  }
-  card.append(notesLabel, actions);
+  card.append(
+    notesLabel,
+    renderScreeningReviewActions(
+      screening.screening_id,
+      notes,
+      "screeningMessage"
+    )
+  );
   return card;
 }
 
@@ -168,6 +179,20 @@ function renderDonorOverviewRow(donor) {
     summary.textContent = "View consented health screening details";
     details.append(summary, renderScreeningAnswers(donor.screening_responses));
     row.append(details);
+    if (donor.latest_screening_status === "Pending Review") {
+      const notes = document.createElement("textarea");
+      notes.maxLength = 500;
+      notes.placeholder = "Optional screening review note";
+      notes.setAttribute("aria-label", `Screening review note for ${donor.full_name}`);
+      row.append(
+        notes,
+        renderScreeningReviewActions(
+          donor.latest_screening_id,
+          notes,
+          "eligibilityMessage"
+        )
+      );
+    }
   } else if (donor.screening_responses_unavailable) {
     row.append(textElement(
       "p",
