@@ -1159,23 +1159,6 @@ async function initializeDonationCoordinationSchema(userIdType, requestIdType) {
     await db.query('CREATE INDEX idx_blood_requests_target_donor ON blood_requests (target_donor_user_id)');
   }
   await db.query(
-    `CREATE TABLE IF NOT EXISTS blood_request_donor_followups (
-      request_id ${requestIdType} NOT NULL,
-      patient_user_id ${userIdType} NOT NULL,
-      donor_user_id ${userIdType} NOT NULL,
-      requested_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (request_id, donor_user_id),
-      KEY idx_donor_followups_patient (patient_user_id, request_id),
-      KEY idx_donor_followups_donor (donor_user_id, requested_at),
-      CONSTRAINT fk_donor_followups_request FOREIGN KEY (request_id)
-        REFERENCES blood_requests (request_id) ON DELETE CASCADE,
-      CONSTRAINT fk_donor_followups_patient FOREIGN KEY (patient_user_id)
-        REFERENCES users (user_id) ON DELETE CASCADE,
-      CONSTRAINT fk_donor_followups_donor FOREIGN KEY (donor_user_id)
-        REFERENCES users (user_id) ON DELETE CASCADE
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
-  );
-  await db.query(
     `CREATE TABLE IF NOT EXISTS patient_donor_confirmations (
       confirmation_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
       patient_user_id ${userIdType} NOT NULL,
@@ -3921,159 +3904,6 @@ app.get('/api/my-emergency-responses', requireDatabase, requireSession, async (r
     res.status(500).json({ message: 'Could not load responses to your requests.' });
   }
 });
-
-app.post('/api/my-emergency-requests/:requestId/request-after-clearance', requireDatabase, requireSession,
-  rateLimit(20, 60 * 1000), async (req, res) => {
-    if (req.user.role !== 'patient') {
-      return res.status(403).json({ message: 'Only patients can request donor coordination after eligibility review.' });
-    }
-    const requestId = typeof req.params.requestId === 'string' ? req.params.requestId : '';
-    const hasLatitude = req.body?.latitude !== undefined;
-    const hasLongitude = req.body?.longitude !== undefined;
-    const nearbySearch = hasLatitude && hasLongitude;
-    const latitude = nearbySearch ? req.body.latitude : null;
-    const longitude = nearbySearch ? req.body.longitude : null;
-    if (hasLatitude !== hasLongitude ||
-        (nearbySearch && (!isValidCoordinates(latitude, longitude) ||
-          typeof latitude !== 'number' || typeof longitude !== 'number'))) {
-      return res.status(400).json({ message: 'Choose a valid nearby search location.' });
-    }
-    const contactToken = req.body?.donor_contact_token;
-    const tokenDonorUserId = typeof contactToken === 'string'
-      ? getDonorContactTokenUserId(
-        contactToken,
-        req.user.user_id,
-        signingSecret,
-        nearbySearch ? { latitude, longitude } : null
-      )
-      : null;
-    const donorUserId = tokenDonorUserId || String(req.body?.donor_user_id ?? '');
-    if (!/^[1-9]\d{0,19}$/.test(requestId) ||
-        !/^[1-9]\d{0,19}$/.test(donorUserId) ||
-        (nearbySearch && !tokenDonorUserId) ||
-        (contactToken !== undefined && !tokenDonorUserId)) {
-      return res.status(400).json({ message: 'Choose a valid request and donor.' });
-    }
-
-    const connection = await db.getConnection();
-    try {
-      await connection.beginTransaction();
-      const [[request]] = await connection.execute(
-        `SELECT request_id, needed_at, status, selected_donor_user_id,
-                blood_group, city, state
-         FROM blood_requests
-         WHERE request_id = ? AND user_id = ?
-         FOR UPDATE`,
-        [requestId, req.user.user_id]
-      );
-      if (!request) {
-        await connection.rollback();
-        return res.status(404).json({ message: 'Request not found or you do not have permission to update it.' });
-      }
-      if (['Fulfilled', 'Cancelled'].includes(request.status)) {
-        await connection.rollback();
-        return res.status(409).json({ message: 'This request is closed and cannot be queued for donor coordination.' });
-      }
-      if (request.selected_donor_user_id !== null) {
-        await connection.rollback();
-        return res.status(409).json({ message: 'A donor is already selected for this request.' });
-      }
-
-      const compatibleBloodGroups = getCompatibleDonorBloodGroups(request.blood_group);
-      const [[candidate]] = await connection.execute(
-        `SELECT d.user_id, d.location_coordinates_encrypted,
-                (${DONOR_MATCHING_ELIGIBILITY_SQL}) AS medically_eligible
-         FROM donors d
-         JOIN users u ON u.user_id = d.user_id AND u.role = 'donor'
-         WHERE d.user_id = ?
-           AND d.blood_group IN (${compatibleBloodGroups.map(() => '?').join(', ')})
-           AND (? = 1 OR ${normalizedLocationSql(DONOR_CITY_SQL)} = LOWER(?))
-           AND (? = 1 OR NULLIF(?, '') IS NULL
-             OR ${normalizedLocationSql(DONOR_STATE_SQL)} = LOWER(?))
-           AND d.available = 1
-           AND d.availability_status = 'available'
-           AND d.public_contact_consent = 1
-           AND d.last_confirmed_at IS NOT NULL
-           AND ${DONOR_COOLDOWN_CLEAR_SQL}
-           AND ${DONOR_POST_COOLDOWN_CONFIRMATION_SQL}
-           AND NOT ${DONOR_MEDICAL_RESTRICTION_SQL}
-           AND (
-             (COALESCE(d.availability_mode, 'general') = 'general'
-               AND COALESCE(d.availability_starts_at, d.last_confirmed_at) <= UTC_TIMESTAMP()
-               AND d.availability_expires_at > UTC_TIMESTAMP())
-             OR
-             (COALESCE(d.availability_mode, 'general') = 'selected_dates'
-               AND EXISTS (
-                 SELECT 1 FROM donor_availability_dates ad
-                 WHERE ad.donor_user_id = d.user_id
-                   AND ad.available_date = DATE(?)
-                   AND ad.status = 'available'
-               ))
-           )
-           AND (? = 0 OR (
-             d.location_coordinates_encrypted IS NOT NULL
-             AND d.location_consent_at IS NOT NULL
-             AND d.location_coordinates_updated_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 7 DAY)
-           ))
-         LIMIT 1`,
-        [donorUserId, ...compatibleBloodGroups,
-          nearbySearch ? 1 : 0, request.city,
-          nearbySearch ? 1 : 0, request.state, request.state,
-          request.needed_at, nearbySearch ? 1 : 0]
-      );
-      let candidateIsNear = Boolean(candidate);
-      if (candidate && nearbySearch) {
-        try {
-          const donorCoordinates = decryptDonorCoordinates(
-            candidate.location_coordinates_encrypted,
-            signingSecret
-          );
-          candidateIsNear = calculateDistanceKm(
-            { latitude, longitude },
-            donorCoordinates
-          ) <= DONOR_SEARCH_RADIUS_KM;
-        } catch (error) {
-          console.error('Encrypted donor coordinates could not be checked for follow-up:',
-            error.code || error.message);
-          candidateIsNear = false;
-        }
-      }
-      if (!candidateIsNear) {
-        await connection.rollback();
-        return res.status(409).json({
-          message: 'This donor is no longer an available match. Refresh availability and try again.'
-        });
-      }
-      if (Number(candidate.medically_eligible) === 1) {
-        await connection.rollback();
-        return res.status(409).json({
-          message: 'This donor is now eligible for selection. Refresh availability and use Confirm Donor.'
-        });
-      }
-
-      await connection.execute(
-        `INSERT IGNORE INTO blood_request_donor_followups
-           (request_id, patient_user_id, donor_user_id, requested_at)
-         VALUES (?, ?, ?, UTC_TIMESTAMP())`,
-        [requestId, req.user.user_id, donorUserId]
-      );
-      await connection.commit();
-      res.json({
-        request_id: requestId,
-        followup_requested: true,
-        message: 'Coordination request saved for after eligibility approval. The donor has not been selected or contacted. Refresh availability after staff approval to confirm them.'
-      });
-    } catch (error) {
-      await connection.rollback().catch(rollbackError => {
-        console.error('Patient donor follow-up transaction rollback failed:',
-          rollbackError.code || rollbackError.message);
-      });
-      console.error('Patient donor follow-up request failed:', error.code || error.message);
-      res.status(500).json({ message: 'Could not save the coordination request.' });
-    } finally {
-      connection.release();
-    }
-  });
 
 app.post('/api/my-emergency-requests/:requestId/confirm-donor', requireDatabase, requireSession,
   rateLimit(20, 60 * 1000), async (req, res) => {
@@ -8851,7 +8681,7 @@ app.post('/api/patient/confirm-donor', requireDatabase, requireSession,
       await connection.commit();
       res.json({
         status: 'confirmed',
-        message: 'Donor confirmed. Only details the donor has consented to share are shown. Contact the treating blood bank to confirm compatibility and eligibility.'
+        message: 'Confirmation is done. Only details the donor has consented to share are shown. Contact the treating blood bank to confirm compatibility and eligibility.'
       });
     } catch (error) {
       await connection.rollback().catch(rollbackError => {
@@ -8875,17 +8705,12 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
   const state = normalizeLocationName(req.query.state);
   const hasLatitude = req.query.latitude !== undefined;
   const hasLongitude = req.query.longitude !== undefined;
-  const hasFollowupRequestId = req.query.request_id !== undefined;
-  const followupRequestId = typeof req.query.request_id === 'string'
-    ? req.query.request_id
-    : '';
   const nearbySearch = hasLatitude && hasLongitude;
   const latitude = nearbySearch ? Number(req.query.latitude) : null;
   const longitude = nearbySearch ? Number(req.query.longitude) : null;
   if ((req.query.blood_group !== undefined && typeof req.query.blood_group !== 'string') ||
       (req.query.area !== undefined && typeof req.query.area !== 'string') ||
       (req.query.state !== undefined && typeof req.query.state !== 'string') ||
-      (hasFollowupRequestId && !/^[1-9]\d{0,19}$/.test(followupRequestId)) ||
       hasLatitude !== hasLongitude ||
       (nearbySearch && (!isValidCoordinates(latitude, longitude) ||
         typeof req.query.latitude !== 'string' || typeof req.query.longitude !== 'string'))) {
@@ -8908,27 +8733,6 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
 
   try {
     await refreshDonorEligibilityStatuses();
-    let followupDonorIds = new Set();
-    if (hasFollowupRequestId) {
-      const [[request]] = await db.execute(
-        `SELECT request_id, blood_group
-         FROM blood_requests
-         WHERE request_id = ? AND user_id = ?
-           AND status NOT IN ('Fulfilled', 'Cancelled')
-           AND selected_donor_user_id IS NULL`,
-        [followupRequestId, req.user.user_id]
-      );
-      if (!request || request.blood_group !== bloodGroup) {
-        return res.status(404).json({ message: 'Matching emergency request was not found.' });
-      }
-      const [followups] = await db.execute(
-        `SELECT donor_user_id
-         FROM blood_request_donor_followups
-         WHERE request_id = ? AND patient_user_id = ?`,
-        [followupRequestId, req.user.user_id]
-      );
-      followupDonorIds = new Set(followups.map(followup => String(followup.donor_user_id)));
-    }
     const compatibleBloodGroups = getCompatibleDonorBloodGroups(bloodGroup);
     const filters = [
       'd.available = 1',
@@ -9119,8 +8923,6 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
         const confirmation = patientConfirmations.get(String(donor.donor_user_id));
         const isPatientConfirmed = confirmation?.status === 'confirmed';
         return {
-          coordination_requested_after_clearance:
-            followupDonorIds.has(String(donor.donor_user_id)),
           patient_confirmation_status: confirmation?.status || null,
           donor_name: isPatientConfirmed ? confirmation.donor_name : null,
           donor_area: isPatientConfirmed ? confirmation.donor_area : null,
@@ -9151,8 +8953,6 @@ app.get('/api/availability', requireDatabase, requireSession, rateLimit(30, 60 *
         } = donor;
         return {
           ...publicDonor,
-          coordination_requested_after_clearance:
-            followupDonorIds.has(String(donor_user_id)),
           patient_confirmation_status: confirmation?.status || null,
           donor_name: isPatientConfirmed ? confirmation.donor_name : null,
           donor_area: isPatientConfirmed ? confirmation.donor_area : null,

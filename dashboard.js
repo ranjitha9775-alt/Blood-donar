@@ -1117,72 +1117,11 @@ async function searchPatientLiveDonors(event) {
           : [])
       );
       if (donor.medical_clearance_status === "Medical Clearance Pending") {
-        if (donor.coordination_requested_after_clearance) {
-          card.append(
-            makeTextElement("p", "Coordination request saved · Awaiting Eligibility Review.", "status"),
-            makeTextElement(
-              "p",
-              "The donor is not selected or contacted. Refresh availability after authorized staff approve eligibility.",
-              "muted"
-            )
-          );
-        } else {
-          const followupButton = makeTextElement("button", "Request Coordination After Clearance");
-          followupButton.type = "button";
-          followupButton.addEventListener("click", async () => {
-            const currentRequest = getCurrentPatientRequestForDonor();
-            if (!currentRequest || currentRequest.selected_donor_user_id) {
-              openPatientRequestForDonorAction(
-                "Submit an emergency request first. Then request coordination after this donor's eligibility review."
-              );
-              return;
-            }
-            if (!window.confirm(
-              "Save a request to coordinate with this donor after eligibility approval? They will not be selected or contacted now."
-            )) return;
-            followupButton.disabled = true;
-            document.getElementById("patientRequestStatusMessage").textContent =
-              "Saving your coordination request…";
-            try {
-              const donorSelection = donor.contact_token
-                ? { donor_contact_token: donor.contact_token }
-                : { donor_user_id: donor.donor_user_id };
-              const result = await requestJson(
-                `/api/my-emergency-requests/${encodeURIComponent(currentRequest.request_id)}/request-after-clearance`,
-                {
-                  method: "POST",
-                  body: JSON.stringify({
-                    ...donorSelection,
-                    ...(donorSelection.donor_contact_token ? patientSearchCoordinates || {} : {})
-                  })
-                }
-              );
-              donor.coordination_requested_after_clearance = true;
-              followupButton.remove();
-              card.append(
-                makeTextElement("p", "Coordination request saved · Awaiting Eligibility Review.", "status"),
-                makeTextElement(
-                  "p",
-                  result.message,
-                  "muted"
-                )
-              );
-              document.getElementById("patientRequestStatusMessage").textContent = result.message;
-            } catch (error) {
-              console.error("Coordination follow-up could not be saved:", error);
-              followupButton.disabled = false;
-              document.getElementById("patientRequestStatusMessage").textContent = error.message;
-            }
-          });
-          card.append(
-            makeTextElement(
-              "p",
-              "Only authorized staff can complete this review. Donor selection is unavailable until eligibility is approved.",
-              "muted"
-            ),
-            followupButton
-          );
-        }
+        card.append(makeTextElement(
+          "p",
+          "Patient confirmation is unavailable until authorized staff approve eligibility and the donor reconfirms availability.",
+          "muted"
+        ));
       } else if (donor.patient_confirmation_status === "confirmed") {
         card.append(
           makeTextElement("p", "You confirmed this donor.", "status"),
