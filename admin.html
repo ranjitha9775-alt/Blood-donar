@@ -51,6 +51,8 @@
     .data-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; padding: 18px 19px 12px; }
     .data-heading p { margin: 0; font-size: 12px; }
     .data-tools { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; padding: 0 19px 15px; }
+    .staff-access-request { display: grid; gap: 8px; padding: 16px 19px; border-top: 1px solid var(--line); }
+    .staff-access-request-actions { display: flex; flex-wrap: wrap; gap: 8px; }
     .filter-field { display: grid; flex: 1 1 170px; gap: 5px; max-width: 280px; }
     .filter-field label { color: #555b66; font-size: 11px; }
     .filter-field input, .filter-field select { width: 100%; min-height: 38px; padding: 7px 10px; border: 1px solid #dfe2e8; border-radius: 8px; background: white; color: var(--ink); }
@@ -173,6 +175,10 @@
           <button class="button" id="saveStockThreshold" type="button">Save threshold</button>
         </div>
         <div class="table-scroll"><table><thead><tr><th>Blood bank</th><th>Location</th><th>Verification</th><th>Public directory</th><th>Daily update / review</th><th>Actions</th></tr></thead><tbody id="bloodBankRows"></tbody></table></div>
+        <h3>Blood Bank Staff Access Requests</h3>
+        <p class="muted">Verify each applicant's employment and authority outside this portal before approving. Approval converts their LifeDrop account to staff and assigns it to the selected active bank.</p>
+        <p class="status-line" id="staffAccessRequestMessage" aria-live="polite"></p>
+        <div id="staffAccessRequestRows" aria-live="polite"></div>
         <h3>Authorized blood-bank staff</h3>
         <div class="data-tools">
           <div class="filter-field"><label for="bankStaffAccount">Existing blood-bank account</label><select id="bankStaffAccount"></select></div>

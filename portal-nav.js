@@ -48,6 +48,17 @@
       ]
     },
     {
+      id: "blood-bank-staff",
+      label: "Blood Bank Staff",
+      items: [
+        ["Staff Login", "/login?required_role=blood_bank"],
+        ["Request Staff Access", "/blood-bank-staff-access.html"],
+        ["Donor Approval Portal", "/blood-bank-donor-approval.html"],
+        ["Daily Stock Portal", "/blood-bank-portal.html"],
+        ["Staff Review Workspace", "/blood-bank-review.html"]
+      ]
+    },
+    {
       id: "emergency-request",
       label: "Emergency Request",
       items: [
@@ -86,6 +97,7 @@
       const requiredRole = new URLSearchParams(window.location.search).get("required_role");
       if (requiredRole === "donor") return "donor-portal";
       if (requiredRole === "patient") return "patient-portal";
+      if (requiredRole === "blood_bank") return "blood-bank-staff";
       return "find-blood";
     }
     if (path === "/donar-dashboard.html") return "donor-portal";
@@ -95,7 +107,10 @@
         : "patient-portal";
     }
     if (path === "/donor-eligibility.html") return "eligibility";
-    if (path === "/blood-bank-portal.html" || path === "/blood-bank-review.html") return "blood-stocks";
+    if (path === "/blood-bank-staff-access.html") return "blood-bank-staff";
+    if (path === "/blood-bank-portal.html" ||
+        path === "/blood-bank-review.html" ||
+        path === "/blood-bank-donor-approval.html") return "blood-bank-staff";
     if (path === "/admin") return "admin";
     return "";
   }

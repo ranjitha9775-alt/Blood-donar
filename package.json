@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
-    "check": "node --check server.js && node --check app.js && node --check login.js && node --check admin.js && node --check dashboard.js && node --check blood-bank-review.js && node --check blood-bank-donor-approval.js && node --check blood-bank-portal.js && node --check donor-eligibility.js && node --check eligibility-portal-utils.js && node --check notification-center.js && node --check notification-utils.js && node --check portal-nav.js && node --check donation-date.js && node --check stock-utils.js && node --check donor-reward-utils.js && node --check donor-location-utils.js && node --check donor-contact-token-utils.js",
+    "check": "node --check server.js && node --check app.js && node --check login.js && node --check admin.js && node --check dashboard.js && node --check blood-bank-review.js && node --check blood-bank-donor-approval.js && node --check blood-bank-staff-access.js && node --check blood-bank-staff-access-utils.js && node --check blood-bank-portal.js && node --check donor-eligibility.js && node --check eligibility-portal-utils.js && node --check notification-center.js && node --check notification-utils.js && node --check portal-nav.js && node --check donation-date.js && node --check stock-utils.js && node --check donor-reward-utils.js && node --check donor-location-utils.js && node --check donor-contact-token-utils.js",
     "test": "node --test"
   },
   "type": "commonjs",

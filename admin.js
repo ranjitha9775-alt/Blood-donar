@@ -835,8 +835,113 @@
       })
       : [Object.assign(document.createElement("p"), {
         className: "status-line",
-        textContent: "No role=blood_bank accounts are registered. A trusted administrator must provision authorized staff credentials before mapping them here."
+        textContent: "No approved Blood Bank staff accounts yet. Approve a verified access request above or map an existing staff account."
       })]));
+  }
+
+  async function refreshStaffAccessRequests() {
+    const { requests, banks } = await requestJson("/api/admin/blood-bank-staff-access-requests");
+    const container = document.getElementById("staffAccessRequestRows");
+    if (!requests.length) {
+      container.replaceChildren(Object.assign(document.createElement("p"), {
+        className: "status-line",
+        textContent: "No pending Blood Bank staff access requests."
+      }));
+      return;
+    }
+
+    container.replaceChildren(...requests.map(request => {
+      const card = document.createElement("article");
+      card.className = "staff-access-request";
+      const details = document.createElement("div");
+      const name = document.createElement("strong");
+      name.textContent = `${request.full_name} · ${request.email}`;
+      const account = document.createElement("p");
+      account.className = "status-line";
+      account.textContent =
+        `Account: ${request.username || "No username"} · User ID ${request.user_id} · Phone ${request.phone || "not provided"}`;
+      const application = document.createElement("p");
+      application.className = "status-line";
+      application.textContent =
+        `Requested ${request.requested_bank_name} · ${request.position_title} · Submitted ${formatDate(request.requested_at)}`;
+      const reason = document.createElement("p");
+      reason.className = "status-line";
+      reason.textContent = `Reason: ${request.request_reason}`;
+      details.append(name, account, application, reason);
+
+      const bankLabel = document.createElement("label");
+      bankLabel.htmlFor = `staffAccessBank-${request.request_id}`;
+      bankLabel.textContent = "Assign active bank";
+      const bankSelect = document.createElement("select");
+      bankSelect.id = bankLabel.htmlFor;
+      bankSelect.disabled = banks.length === 0;
+      bankSelect.append(new Option(
+        banks.length ? "Select an active blood bank" : "No active blood banks",
+        ""
+      ));
+      banks.forEach(bank => {
+        const option = document.createElement("option");
+        option.value = bank.blood_bank_id;
+        option.textContent =
+          `${bank.bank_name} · ${[bank.city, bank.state].filter(Boolean).join(", ")}`;
+        bankSelect.append(option);
+      });
+
+      const actions = document.createElement("div");
+      actions.className = "staff-access-request-actions";
+      const approve = document.createElement("button");
+      approve.className = "button";
+      approve.type = "button";
+      approve.textContent = "Verify and approve";
+      approve.disabled = banks.length === 0;
+      approve.addEventListener("click", async () => {
+        const bankId = Number(bankSelect.value);
+        if (!Number.isSafeInteger(bankId) || bankId < 1) {
+          document.getElementById("staffAccessRequestMessage").textContent =
+            "Select an active bank before approving.";
+          return;
+        }
+        if (!window.confirm(
+          `Confirm you have independently verified ${request.full_name} as authorized staff for this bank?`
+        )) return;
+        await reviewStaffAccessRequest(request.request_id, "approved", bankId, "");
+      });
+
+      const reject = document.createElement("button");
+      reject.className = "button button-secondary";
+      reject.type = "button";
+      reject.textContent = "Reject";
+      reject.addEventListener("click", async () => {
+        const notes = window.prompt("Optional note for the applicant:", "");
+        if (notes === null) return;
+        await reviewStaffAccessRequest(request.request_id, "rejected", null, notes.trim());
+      });
+      actions.append(approve, reject);
+      card.append(details, bankLabel, bankSelect, actions);
+      return card;
+    }));
+  }
+
+  async function reviewStaffAccessRequest(requestId, decision, bankId, reviewNotes) {
+    const message = document.getElementById("staffAccessRequestMessage");
+    try {
+      const result = await requestJson(
+        `/api/admin/blood-bank-staff-access-requests/${requestId}/review`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            decision,
+            bank_id: bankId,
+            review_notes: reviewNotes
+          })
+        }
+      );
+      message.textContent = result.message;
+      await Promise.all([refreshStaffAccessRequests(), refreshBloodStock()]);
+    } catch (error) {
+      message.textContent = error.message;
+    }
   }
 
   async function updateBankVerification(bankId, verificationStatus) {
@@ -916,7 +1021,12 @@
     try {
       const data = await requestJson("/api/admin/dashboard");
       renderDashboard(data);
-      await Promise.all([refreshDonations(), refreshEligibilityRequests(), refreshBloodStock()]);
+      await Promise.all([
+        refreshDonations(),
+        refreshEligibilityRequests(),
+        refreshBloodStock(),
+        refreshStaffAccessRequests()
+      ]);
     } catch (error) {
       if (error.status === 401) {
         setSignedIn(false);

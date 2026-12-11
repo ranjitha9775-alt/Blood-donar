@@ -17,6 +17,10 @@ const {
 } = require('./blood-group-utils');
 const { canAccessBloodBankPortal } = require('./authorization-utils');
 const {
+  normalizeStaffAccessApplication,
+  normalizeStaffAccessReview
+} = require('./blood-bank-staff-access-utils');
+const {
   isAvailabilitySearchEligible,
   getAdminAvailabilityConfirmationBlocker,
   getDefaultAvailabilityWindow,
@@ -965,11 +969,21 @@ app.get('/blood-bank-donor-approval.html', requireDatabase, requireDashboardSess
   res.set('Cache-Control', 'no-store');
   res.sendFile(path.join(__dirname, 'blood-bank-donor-approval.html'));
 });
+app.get('/blood-bank-staff-access.html', requireDatabase, requireDashboardSession, (req, res) => {
+  if (req.user.role === 'blood_bank') return res.redirect('/blood-bank-donor-approval.html');
+  if (!['donor', 'patient'].includes(req.user.role)) return res.redirect('/login');
+  res.set('Cache-Control', 'no-store');
+  res.sendFile(path.join(__dirname, 'blood-bank-staff-access.html'));
+});
 app.get('/blood-bank-portal.html', requireDatabase, requireDashboardSession,
   serveAccountDashboard('blood_bank', 'blood-bank-portal.html'));
 app.get('/blood-bank-donor-approval.js', (req, res) => {
   res.set('Cache-Control', 'no-store');
   res.sendFile(path.join(__dirname, 'blood-bank-donor-approval.js'));
+});
+app.get('/blood-bank-staff-access.js', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.sendFile(path.join(__dirname, 'blood-bank-staff-access.js'));
 });
 app.get('/blood-bank-review.js', (req, res) => {
   res.sendFile(path.join(__dirname, 'blood-bank-review.js'));
@@ -2079,6 +2093,30 @@ async function initializeDatabase() {
        ENUM('donor', 'patient', 'blood_bank') NOT NULL`
     );
   }
+  await db.query(
+    `CREATE TABLE IF NOT EXISTS blood_bank_staff_access_requests (
+      request_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+      user_id ${appUserIdType} NOT NULL,
+      requested_bank_name VARCHAR(150) NOT NULL,
+      position_title VARCHAR(100) NOT NULL,
+      request_reason VARCHAR(500) NOT NULL,
+      request_status ENUM('pending', 'approved', 'rejected') NOT NULL DEFAULT 'pending',
+      requested_at DATETIME NOT NULL,
+      reviewed_by_admin_id TINYINT UNSIGNED NULL,
+      reviewed_at DATETIME NULL,
+      assigned_bank_id INT NULL,
+      review_notes VARCHAR(500) NULL,
+      PRIMARY KEY (request_id),
+      KEY idx_staff_access_request_status (request_status, requested_at),
+      KEY idx_staff_access_request_user (user_id, request_status, requested_at),
+      CONSTRAINT fk_staff_access_request_user FOREIGN KEY (user_id)
+        REFERENCES users (user_id) ON DELETE CASCADE,
+      CONSTRAINT fk_staff_access_request_admin FOREIGN KEY (reviewed_by_admin_id)
+        REFERENCES admin_users (admin_id) ON DELETE RESTRICT,
+      CONSTRAINT fk_staff_access_request_bank FOREIGN KEY (assigned_bank_id)
+        REFERENCES blood_banks (blood_bank_id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
+  );
   if (!userColumns.some(column => column.Field === 'username')) {
     await db.query('ALTER TABLE users ADD COLUMN username VARCHAR(32) NULL AFTER email');
   }
@@ -6081,6 +6119,209 @@ app.post('/api/admin/blood-bank-staff', requireDatabase, requireAdminConfigured,
       await connection.rollback().catch(() => {});
       console.error('Blood-bank staff mapping failed:', error.code || error.message);
       res.status(500).json({ message: 'Could not map this staff account.' });
+    } finally {
+      connection.release();
+    }
+  }
+);
+
+app.get('/api/blood-bank-staff-access-request', requireDatabase, requireSession, async (req, res) => {
+  if (!['donor', 'patient', 'blood_bank'].includes(req.user.role)) {
+    return res.status(403).json({ message: 'A registered user account is required to view a staff access request.' });
+  }
+  try {
+    const [[request]] = await db.execute(
+      `SELECT r.request_id, r.requested_bank_name, r.position_title, r.request_reason,
+              r.request_status, r.review_notes,
+              DATE_FORMAT(r.requested_at, '%Y-%m-%dT%H:%i:%sZ') AS requested_at,
+              DATE_FORMAT(r.reviewed_at, '%Y-%m-%dT%H:%i:%sZ') AS reviewed_at,
+              b.bank_name AS assigned_bank_name
+       FROM blood_bank_staff_access_requests r
+       LEFT JOIN blood_banks b ON b.blood_bank_id = r.assigned_bank_id
+       WHERE r.user_id = ?
+       ORDER BY r.request_id DESC
+       LIMIT 1`,
+      [req.user.user_id]
+    );
+    res.set('Cache-Control', 'no-store');
+    res.json({ request: request || null });
+  } catch (error) {
+    console.error('Blood-bank staff access status lookup failed:', error.code || error.message);
+    res.status(500).json({ message: 'Could not load your staff access request.' });
+  }
+});
+
+app.post('/api/blood-bank-staff-access-request', requireDatabase, requireSession,
+  rateLimit(3, 60 * 60 * 1000), async (req, res) => {
+    if (!['donor', 'patient'].includes(req.user.role)) {
+      return res.status(403).json({ message: 'Only donor or patient accounts can request blood-bank staff access.' });
+    }
+    const application = normalizeStaffAccessApplication(req.body);
+    if (!application) {
+      return res.status(400).json({
+        message: 'Enter the blood bank name, your staff position, and a reason of at least 10 characters.'
+      });
+    }
+    const { bankName, positionTitle, reason } = application;
+
+    const connection = await db.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [[user]] = await connection.execute(
+        `SELECT user_id, role FROM users
+         WHERE user_id = ? AND role IN ('donor', 'patient')
+         FOR UPDATE`,
+        [req.user.user_id]
+      );
+      if (!user) {
+        await connection.rollback();
+        return res.status(403).json({ message: 'Only donor or patient accounts can request blood-bank staff access.' });
+      }
+      const [[pendingRequest]] = await connection.execute(
+        `SELECT request_id FROM blood_bank_staff_access_requests
+         WHERE user_id = ? AND request_status = 'pending'
+         LIMIT 1 FOR UPDATE`,
+        [user.user_id]
+      );
+      if (pendingRequest) {
+        await connection.rollback();
+        return res.status(409).json({ message: 'You already have a pending staff access request.' });
+      }
+      await connection.execute(
+        `INSERT INTO blood_bank_staff_access_requests
+           (user_id, requested_bank_name, position_title, request_reason, requested_at)
+         VALUES (?, ?, ?, ?, UTC_TIMESTAMP())`,
+        [user.user_id, bankName, positionTitle, reason]
+      );
+      await connection.commit();
+      res.status(201).json({
+        message: 'Your request was submitted for administrator verification. Staff access is not active until approved.'
+      });
+    } catch (error) {
+      await connection.rollback().catch(() => {});
+      console.error('Blood-bank staff access request failed:', error.code || error.message);
+      res.status(500).json({ message: 'Could not submit your staff access request.' });
+    } finally {
+      connection.release();
+    }
+  }
+);
+
+app.get('/api/admin/blood-bank-staff-access-requests', requireDatabase,
+  requireAdminConfigured, requireAdmin, async (req, res) => {
+    try {
+      const [[requests], [banks]] = await Promise.all([
+        db.execute(
+          `SELECT r.request_id, r.user_id, u.full_name, u.username, u.email, u.phone,
+                  r.requested_bank_name, r.position_title, r.request_reason,
+                  DATE_FORMAT(r.requested_at, '%Y-%m-%dT%H:%i:%sZ') AS requested_at
+           FROM blood_bank_staff_access_requests r
+           JOIN users u ON u.user_id = r.user_id
+           WHERE r.request_status = 'pending'
+           ORDER BY r.requested_at ASC, r.request_id ASC
+           LIMIT 200`
+        ),
+        db.execute(
+          `SELECT blood_bank_id, bank_name, city, state
+           FROM blood_banks
+           WHERE is_active = 1
+           ORDER BY bank_name, blood_bank_id`
+        )
+      ]);
+      res.set('Cache-Control', 'no-store');
+      res.json({ requests, banks });
+    } catch (error) {
+      console.error('Blood-bank staff access queue lookup failed:', error.code || error.message);
+      res.status(500).json({ message: 'Could not load staff access requests.' });
+    }
+  }
+);
+
+app.post('/api/admin/blood-bank-staff-access-requests/:requestId/review',
+  requireDatabase, requireAdminConfigured, requireAdmin,
+  rateLimit(30, 60 * 60 * 1000), async (req, res) => {
+    const review = normalizeStaffAccessReview(req.params.requestId, req.body);
+    if (!review) {
+      return res.status(400).json({ message: 'Choose a valid request decision, active bank, and review note.' });
+    }
+    const { requestId, decision, bankId, reviewNotes } = review;
+
+    const connection = await db.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [[requestPreview]] = await connection.execute(
+        `SELECT user_id FROM blood_bank_staff_access_requests WHERE request_id = ?`,
+        [requestId]
+      );
+      if (!requestPreview) {
+        await connection.rollback();
+        return res.status(404).json({ message: 'Pending staff access request not found.' });
+      }
+      const [[user]] = await connection.execute(
+        `SELECT user_id, role FROM users WHERE user_id = ? FOR UPDATE`,
+        [requestPreview.user_id]
+      );
+      if (!user) {
+        await connection.rollback();
+        return res.status(404).json({ message: 'Applicant account was not found.' });
+      }
+      const [[request]] = await connection.execute(
+        `SELECT request_id, user_id FROM blood_bank_staff_access_requests
+         WHERE request_id = ? AND request_status = 'pending'
+         FOR UPDATE`,
+        [requestId]
+      );
+      if (!request) {
+        await connection.rollback();
+        return res.status(404).json({ message: 'Pending staff access request not found.' });
+      }
+
+      let assignedBankId = null;
+      if (decision === 'approved') {
+        if (!['donor', 'patient'].includes(user.role)) {
+          await connection.rollback();
+          return res.status(409).json({ message: 'This account is no longer eligible for staff access approval.' });
+        }
+        const [[bank]] = await connection.execute(
+          `SELECT blood_bank_id FROM blood_banks
+           WHERE blood_bank_id = ? AND is_active = 1
+           FOR UPDATE`,
+          [bankId]
+        );
+        if (!bank) {
+          await connection.rollback();
+          return res.status(409).json({ message: 'Choose an active blood bank before approving this request.' });
+        }
+        assignedBankId = bank.blood_bank_id;
+        await connection.execute(
+          `UPDATE users SET role = 'blood_bank'
+           WHERE user_id = ? AND role IN ('donor', 'patient')`,
+          [request.user_id]
+        );
+        await connection.execute(
+          `INSERT INTO blood_bank_staff (user_id, bank_id) VALUES (?, ?)
+           ON DUPLICATE KEY UPDATE bank_id = VALUES(bank_id)`,
+          [request.user_id, assignedBankId]
+        );
+      }
+
+      await connection.execute(
+        `UPDATE blood_bank_staff_access_requests
+         SET request_status = ?, reviewed_by_admin_id = ?, reviewed_at = UTC_TIMESTAMP(),
+             assigned_bank_id = ?, review_notes = ?
+         WHERE request_id = ? AND request_status = 'pending'`,
+        [decision, req.admin.admin_id, assignedBankId, reviewNotes || null, requestId]
+      );
+      await connection.commit();
+      res.json({
+        message: decision === 'approved'
+          ? 'Staff access approved. The account is now assigned to the selected blood bank.'
+          : 'Staff access request rejected. The applicant account remains unchanged.'
+      });
+    } catch (error) {
+      await connection.rollback().catch(() => {});
+      console.error('Blood-bank staff access review failed:', error.code || error.message);
+      res.status(500).json({ message: 'Could not review this staff access request.' });
     } finally {
       connection.release();
     }

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#c6283d">
+  <title>Request Blood Bank Staff Access — LifeDrop</title>
+  <link rel="stylesheet" href="/portal-nav.css">
+  <style>
+    :root { color-scheme: light; font-family: Arial, sans-serif; color: #20242b; background: #f5f6f8; }
+    body { margin: 0; }
+    header { background: white; border-bottom: 1px solid #e2e5ea; }
+    .nav, main { width: min(100% - 32px, 860px); margin: auto; }
+    .nav { min-height: 58px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .brand { color: #252932; font-weight: 750; text-decoration: none; }
+    .brand span { color: #bd2939; }
+    main { padding: 28px 0 52px; }
+    .card { margin-top: 18px; padding: 22px; border: 1px solid #e2e5ea; border-radius: 12px; background: white; }
+    .muted, .message { color: #656c78; font-size: 14px; line-height: 1.55; }
+    .notice { padding: 13px 15px; border-left: 4px solid #bd2939; border-radius: 6px; background: #fff4f5; line-height: 1.5; }
+    .field { margin: 16px 0; }
+    label { display: block; margin-bottom: 6px; font-size: 14px; font-weight: 700; }
+    input, textarea { width: 100%; box-sizing: border-box; padding: 11px; border: 1px solid #dfe2e8; border-radius: 8px; font: inherit; }
+    textarea { min-height: 100px; resize: vertical; }
+    button { min-height: 42px; padding: 0 16px; border: 0; border-radius: 8px; background: #b82335; color: white; font: inherit; font-weight: 700; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: wait; }
+    a { color: #a51f32; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="nav">
+      <button class="site-nav-toggle" data-site-nav-toggle type="button" aria-expanded="false" aria-label="Open navigation">☰</button>
+      <a class="brand" href="/">Life<span>Drop</span> Staff access</a>
+      <nav class="site-nav-links" data-site-nav aria-label="Main navigation"></nav>
+    </div>
+  </header>
+  <main>
+    <h1>Request Blood Bank Staff Access</h1>
+    <p class="muted">Submit this request using your existing LifeDrop account. An administrator must verify your staff role and approve the request before staff tools become available.</p>
+    <p class="notice"><strong>Important:</strong> Approval changes this account to a Blood Bank staff account and assigns it to one active bank. It will no longer open the donor or patient portal. Do not include medical or password information in your request.</p>
+    <section class="card" aria-labelledby="requestTitle">
+      <h2 id="requestTitle">Staff access request</h2>
+      <p id="requestMessage" class="message" aria-live="polite">Checking your account…</p>
+      <div id="requestStatus" hidden></div>
+      <form id="requestForm" hidden>
+        <div class="field">
+          <label for="bankName">Blood bank name</label>
+          <input id="bankName" name="bank_name" maxlength="150" autocomplete="organization" required>
+        </div>
+        <div class="field">
+          <label for="positionTitle">Your staff position</label>
+          <input id="positionTitle" name="position_title" maxlength="100" autocomplete="organization-title" required>
+        </div>
+        <div class="field">
+          <label for="reason">Why do you need staff access? (10–500 characters)</label>
+          <textarea id="reason" name="reason" minlength="10" maxlength="500" required></textarea>
+        </div>
+        <button id="submitRequest" type="submit">Submit for administrator approval</button>
+      </form>
+    </section>
+  </main>
+  <script src="/portal-nav.js" defer></script>
+  <script src="/blood-bank-staff-access.js" defer></script>
+</body>
+</html>
